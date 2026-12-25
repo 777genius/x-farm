@@ -184,7 +184,12 @@ def register_support_tools(server, ctx: Ctx) -> None:
             if loader_error:
                 config_info[key] = "Configuration could not be parsed; inspect its field types locally."
         cookies_info: Dict[str, Any]
-        if getattr(ctx.session_pool, "backend", "selenium") in ("patchright", "playwright"):
+        # The profile manager holds this account's login and proxy; nothing here to validate.
+        in_profile = bool(raw.get("profile_id")) and getattr(ctx.session_pool, "uses_profiles", False)
+        if in_profile:
+            cookies_info = {"configured": True, "source": "profile", "valid": None, "problems": [],
+                            "live_authentication_checked": False}
+        elif getattr(ctx.session_pool, "backend", "selenium") in ("patchright", "playwright"):
             from xuse.browser.cookies import load_account_cookies
             from xuse.browser.errors import SessionError
             source = ("inline" if raw.get("cookies") is not None else
@@ -269,7 +274,9 @@ def register_support_tools(server, ctx: Ctx) -> None:
         backend = getattr(ctx.session_pool, "backend", "selenium")
         proxy_info = {"configured": bool(raw.get("proxy") or ctx.config_loader.get_setting("browser_settings.proxy", None)),
                       "valid": None, "connectivity_checked": False}
-        if backend in ("patchright", "playwright"):
+        if in_profile:
+            proxy_info.update(configured=None, source="profile")
+        elif backend in ("patchright", "playwright"):
             from xuse.browser.sessions import resolve_account_proxy
             try:
                 resolved = await asyncio.to_thread(resolve_account_proxy, ctx.config_loader, raw)

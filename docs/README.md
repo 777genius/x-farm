@@ -12,6 +12,7 @@ the documentation at the matching Git tag and consult the [changelog](../CHANGEL
 | I want to… | Read |
 |---|---|
 | Install X-Use and connect an MCP client | [Installation and quickstart](../README.md) |
+| Prepare an X account before the first run (in Russian) | [Account setup](ACCOUNT_SETUP.md) |
 | Have my agent configure the server | [Setup prompt](SETUP_PROMPT.md) |
 | Try research, inbox, outreach or threads | [Practical MCP workflows](WORKFLOWS.md) |
 | Find a tool, prompt, resource or error convention | [MCP reference](MCP_GUIDE.md) |

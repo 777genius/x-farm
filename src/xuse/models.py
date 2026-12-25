@@ -1,4 +1,5 @@
-from pydantic import BaseModel, HttpUrl, Field
+from pydantic import BaseModel, ConfigDict, HttpUrl, Field, model_validator
+from pydantic_core import PydanticCustomError
 from typing import List, Optional, Dict, Any, Literal
 from datetime import datetime
 
@@ -102,11 +103,18 @@ class ActionConfig(BaseModel):
 
 
 class AccountConfig(BaseModel):
+    # Validation errors reach tool results; never echo cookies or proxy credentials.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     account_id: str
     is_active: bool = True
     cookies: Optional[List[AccountCookie]] = None 
     cookie_file_path: Optional[str] = None
-    
+    profile_id: Optional[str] = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="Camoufox Profile Manager profile holding this account's login, fingerprint and proxy.",
+    )
+
     proxy: Optional[str] = Field(default=None, description="Per-account proxy URL, e.g., http://user:pass@host:port or socks5://host:port")
     
     username: Optional[str] = None
@@ -133,6 +141,13 @@ class AccountConfig(BaseModel):
         default=None, max_length=4000,
         description="Freeform persona/engagement-style notes for this account.",
     )
+
+    @model_validator(mode="after")
+    def _profile_owns_the_proxy(self):
+        if self.profile_id and self.proxy:
+            raise PydanticCustomError("proxy_is_set_in_profile_manager",
+                                      "An account with a profile_id takes its proxy from the profile manager.")
+        return self
 
 
 class TweetContent(BaseModel):

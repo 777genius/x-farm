@@ -58,6 +58,8 @@ x-use doctor
 
 The wizard configures your account and imports your own X session cookies from a local JSON export. Keep cookies and inbox PINs private. Use the same absolute data directory in your client configuration below; shell environment settings alone do not configure a desktop client.
 
+**The X interface must be in English.** Before the first run, prepare the account as described in [account setup (in Russian)](docs/ACCOUNT_SETUP.md).
+
 ### 3. Connect your MCP client
 
 Use this stdio configuration in clients that accept an `mcpServers` object, such as Claude Desktop:

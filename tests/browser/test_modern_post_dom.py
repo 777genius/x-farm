@@ -15,9 +15,10 @@ from test_messaging_dom import app, native_browser  # noqa: F401
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-_SHELL = ('<!doctype html><html data-app-env="prod"><meta charset="utf-8"><title>Modern fixture</title>'
+_SHELL = ('<!doctype html><html lang="en" data-app-env="prod"><meta charset="utf-8"><title>Modern fixture</title>'
           '<nav><button aria-label="Account menu" hidden>Hidden</button>'
-          '<button aria-label="Account menu">Account</button></nav><main>{}</main></html>')
+          '<button aria-label="Account menu">Account</button></nav><main>{}</main>'
+          '<section aria-label="Notifications alt+T" tabindex="-1" aria-live="polite"></section></html>')
 _PRESS = ("this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'));"
           "document.documentElement.dataset.sendClicks=String(+(document.documentElement.dataset.sendClicks||0)+1)")
 
@@ -239,11 +240,14 @@ async def test_undo_repost_uses_the_menu(app):
     assert await app.page.locator('[data-engagement-action="retweet"] button').get_attribute("aria-pressed") == "false"
 
 
-async def test_reply_on_modern_card_fails_closed_without_clicking(app):
+async def test_reply_on_modern_card_fails_closed_without_a_composer(app, monkeypatch):
+    wait = app.adapter._wait_visible
+    monkeypatch.setattr(app.adapter, "_wait_visible", lambda locator, timeout_ms=0: wait(locator, timeout_ms=500))
     modern(app, "/someuser/status/123", focal("123"))
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
         await app.adapter.reply("https://x.com/someuser/status/123", "hello")
-    assert await app.page.locator("html").get_attribute("data-send-clicks") is None
+    # Only the control that opens the composer was used.
+    assert await app.page.locator("html").get_attribute("data-send-clicks") == "reply"
 
 
 _PROFILE = '''<div><button aria-label="Back" data-slot="xds-button" type="button"></button>
@@ -420,7 +424,7 @@ async def test_logged_out_landing_page_reports_login_required(app, login):
 
 @pytest.mark.parametrize("button", ["aria-label='Account menu'", "data-testid='SideNav_AccountSwitcher_Button'"])
 async def test_a_post_cannot_prove_a_ready_session(app, monkeypatch, button):
-    app.documents["/home"] = f"<main><article><button {button}>x</button></article></main>"
+    app.documents["/home"] = f"<html lang=en><main><article><button {button}>x</button></article></main>"
     await app.page.goto("https://x.com/home")
     wait = app.adapter._wait_visible
     monkeypatch.setattr(app.adapter, "_wait_visible", lambda locator, timeout_ms=0: wait(locator, timeout_ms=500))
@@ -499,7 +503,7 @@ async def test_a_legacy_card_ignores_a_timestamp_inside_an_embedded_post(app):
 
 
 async def test_a_hidden_warning_does_not_mask_a_visible_one(app):
-    app.documents["/home"] = "<main><p hidden>Rate limit exceeded</p><p>Rate limit exceeded</p></main>"
+    app.documents["/home"] = "<html lang=en><main><p hidden>Rate limit exceeded</p><p>Rate limit exceeded</p></main>"
     await app.page.goto("https://x.com/home")
     with pytest.raises(BrowserBlocked, match="rate_limited"):
         await app.adapter.check_blocked()

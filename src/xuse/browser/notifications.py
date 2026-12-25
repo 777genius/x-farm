@@ -25,7 +25,8 @@ _SCOPE = r"""(root, route) => {
     return true;
   };
   if (location.href!==route || !root.isConnected || !visible(root)) return false;
-  const roots=[...document.querySelectorAll('[data-testid="primaryColumn"]')].filter(visible);
+  const columns=[...document.querySelectorAll('[data-testid="primaryColumn"]')];
+  const roots=(columns.length ? columns : [...document.querySelectorAll('main')]).filter(visible);
   if (roots.length!==1 || roots[0]!==root) return false;
   const name=route.endsWith('/mentions') ? 'Mentions' : 'All';
   const tabs=[...root.querySelectorAll('[role="tab"]')].filter(visible);
@@ -86,7 +87,19 @@ _WINDOW = r"""(root, args) => {
       post_context_partial:texts.length>1 || (kind==='post' && !primary)});
     if (rows.length>=args.maximum) break;
   }
-  return {rows,scanned,scan_truncated:cards.length>200};
+  const modern=!document.querySelector('[data-testid="primaryColumn"]');
+  const items=modern ? [...root.querySelectorAll('section li[data-key]')].filter(visible) : [];
+  let unknown=0;
+  for (const item of items.slice(0,200)) {
+    if (rows.length>=args.maximum) break;
+    scanned++;
+    const row=(MODERN_ROW)(item);
+    if (row) rows.push(row); else unknown++;
+  }
+  const empty=modern &&
+    ![...root.querySelectorAll('article,section li')].some(visible) &&
+    [...root.querySelectorAll('section h2')].some(node=>visible(node) && /^Nothing to see here\W+yet$/.test(node.innerText.trim()));
+  return {rows,scanned,scan_truncated:cards.length>200 || items.length>200 || unknown>0,empty};
 }"""
 
 
@@ -139,7 +152,7 @@ def parse_notification_snapshot(snapshot):
     post_text = snapshot.get("post_text")
     media = _media(snapshot.get("media"))
     if isinstance(post_text, str) or media:
-        if snapshot.get("row_kind") == "post" and len(posts) == 1:
+        if (snapshot.get("row_kind") == "post" or snapshot.get("preview_is_linked")) and len(posts) == 1:
             posts[0].update(text=post_text, media=media)
         else:
             posts.append({"post_id": None, "url": None, "text": post_text, "media": media,
@@ -169,7 +182,8 @@ class NotificationsMixin:
         route = _VIEWS[view][0]
         if self.page.url != route:
             return None
-        roots = await self._visible(self.page.locator('[data-testid="primaryColumn"]'))
+        roots = await self._visible(self.page.locator(
+            '[data-testid="primaryColumn"], html:not(:has([data-testid="primaryColumn"])) main'))
         if len(roots) != 1:
             return None
         root = roots[0]
@@ -189,6 +203,10 @@ class NotificationsMixin:
             if (exc.reason != "pin_required" or current.scheme != "https"
                     or current.netloc != "x.com" or current.path != "/i/chat/pin/recovery"):
                 raise
+        from .modern_notifications import _MODERN_ROW
+        from .page import _ELIGIBLE_CARD, _MODERN_SNAPSHOT
+        script = _WINDOW.replace("MODERN_ROW", _MODERN_ROW).replace(
+            "ELIGIBLE_CARD", _ELIGIBLE_CARD).replace("MODERN_SNAPSHOT", _MODERN_SNAPSHOT)
         await self.navigate(route, refresh=False, ready=lambda: self._notifications_ready(view))
         deadline = asyncio.get_running_loop().time() + self.notifications_timeout_ms / 1000
         window = None
@@ -196,15 +214,15 @@ class NotificationsMixin:
             await self.check_blocked()
             root = await self._notifications_scope(view)
             if root is not None:
-                window = await root.evaluate(_WINDOW, {"maximum": limit + 1, "route": route})
-                if window["rows"]:
+                window = await root.evaluate(script, {"maximum": limit + 1, "route": route})
+                if window["rows"] or window.get("empty"):
                     break
             if asyncio.get_running_loop().time() >= deadline:
                 break
             await asyncio.sleep(0.1)
         await self.check_blocked()
         if (await self._notifications_scope(view) is None or self.page.url != route
-                or not window or not window["rows"]):
+                or not window or not (window["rows"] or window.get("empty"))):
             raise BrowserActionError("unsupported_dom")
         return {"notifications": [parse_notification_snapshot(row) for row in window["rows"][:limit]],
                 "count": min(len(window["rows"]), limit), "limit": limit, "view": view, "view_verified": True,

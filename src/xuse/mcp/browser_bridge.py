@@ -13,7 +13,7 @@ from .executor import ToolError, resolve_account, require_active
 from .read_cache import MISS
 
 logger = logging.getLogger(__name__)
-_KNOWN_UNSENT_REASONS = frozenset({"acceptance_required"})
+_KNOWN_UNSENT_REASONS = frozenset({"acceptance_required", "ownership_unverified"})
 
 
 async def ordinary_read(ctx, account, operation, *args, deadline=None):
@@ -206,6 +206,7 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
     action_id = None
     action_key = None
     pause_token = None
+    session_ready = False
     if kind not in ("read", "unlock"):
         material = json.dumps([operation, args, kwargs], sort_keys=True, default=str)
         action_key = hashlib.sha256(material.encode()).hexdigest()
@@ -226,6 +227,7 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
                     pass
                 raise
         async with ctx.session_pool.session(account) as browser:
+            session_ready = True
             _, current_raw, _ = resolve_account(ctx, account)
             require_active(current_raw, account)
             if policy is not None and not recovery_read and kind != "unlock":
@@ -256,14 +258,16 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
         if policy is not None:
             if action_id:
                 try:
-                    known_unsent = isinstance(exc, BrowserActionError) and exc.reason in _KNOWN_UNSENT_REASONS
+                    # A refused session never reached the action, so there is nothing to reconcile.
+                    known_unsent = (isinstance(exc, SessionError) and not session_ready) or (
+                        isinstance(exc, BrowserActionError) and exc.reason in _KNOWN_UNSENT_REASONS)
                     outcome = "failed" if (kind in ("read", "unlock") or known_unsent) else "uncertain"
                     await _settled_thread_call(policy.finish, account, action_id, outcome, action_id=action_id)
                 except asyncio.CancelledError:
                     pass
                 except Exception:
                     logger.exception("Action outcome bookkeeping failed; reservation remains unresolved.")
-            if getattr(exc, "reason", None) in ("login_required", "challenge", "rate_limited", "account_locked", "pin_required", "session_expired"):
+            if getattr(exc, "reason", None) in ("login_required", "challenge", "rate_limited", "account_locked", "account_suspended", "pin_required", "session_expired"):
                 try:
                     await _settled_thread_call(policy.pause, account, exc.reason,
                         preserve_manual=True, action_id=action_id)

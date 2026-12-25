@@ -36,6 +36,8 @@ async def gather(browser, port):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", os.environ.get("XUSE_TEST_BROWSER_DRIVERS", os.environ.get("XUSE_TEST_BROWSER_DRIVER", "patchright,playwright")).split(","))
 async def test_managed_browser_blocks_udp_with_a_working_native_baseline(driver, make_config_loader, tmp_path):
+    if driver == "camoucat":
+        pytest.skip("This checks the pools of the Chromium drivers.")
     if driver not in {"patchright", "playwright"}:
         pytest.fail("Unsupported browser driver")
     try:

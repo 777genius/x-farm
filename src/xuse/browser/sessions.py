@@ -520,7 +520,11 @@ def resolve_account_proxy(config_loader, account: dict) -> Optional[dict]:
     Explicit account values override the global fallback. Pools use a stable
     account-ID hash; rotating strategies and unresolved credentials fail closed.
     Returned authentication fields are private and must not enter diagnostics.
+    A profile's route lives in its manager, so an account with a profile_id has
+    none here and must never fall back to the global proxy or a direct connection.
     """
+    if account.get("profile_id"):
+        raise SessionError("invalid_proxy", detail="check=proxy_is_set_in_profile_manager")
     value = account.get("proxy")
     if value is None or value == "":
         value = config_loader.get_setting("browser_settings.proxy", None)
@@ -555,6 +559,7 @@ class PlaywrightSessionPool:
     """
 
     backend = "playwright"
+    _disconnected_hint = "The browser disconnected. Restart the MCP server before resuming account actions."
 
     def __init__(self, config_loader, idle_timeout_seconds=600,
                  cold_start_timeout_seconds=180, reap_interval_seconds=60,
@@ -600,6 +605,11 @@ class PlaywrightSessionPool:
     def entry_for(self, account_id: str) -> Optional[SessionEntry]:
         return self._entries.get(account_id)
 
+    def _is_connected(self, entry) -> Optional[bool]:
+        """Whether the browser behind an entry is running; None when unknown."""
+        probe = getattr(self._browser, "is_connected", None)
+        return bool(probe()) if callable(probe) else None
+
     def session_status(self, account_id: str) -> dict:
         """Local lifecycle metadata; transport readiness is not authentication.
 
@@ -610,9 +620,7 @@ class PlaywrightSessionPool:
         connected = tab_closed = None
         probe_failed = False
         try:
-            probe = getattr(self._browser, "is_connected", None)
-            if callable(probe):
-                connected = bool(probe())
+            connected = self._is_connected(entry)
             if entry is not None:
                 probe = getattr(entry.browser_manager.page, "is_closed", None)
                 if callable(probe):
@@ -757,9 +765,8 @@ class PlaywrightSessionPool:
 
     def _check_session_transport(self, entry):
         try:
-            connected = getattr(self._browser, "is_connected", None)
-            if callable(connected) and not connected():
-                hint = "The browser disconnected. Restart the MCP server before resuming account actions."
+            if self._is_connected(entry) is False:
+                hint = self._disconnected_hint
             else:
                 closed = getattr(entry.browser_manager.page, "is_closed", None)
                 if not callable(closed) or not closed():
@@ -927,7 +934,7 @@ class PlaywrightSessionPool:
         if self._browser is not None:
             if hasattr(self._browser, "is_connected") and not self._browser.is_connected():
                 error = SessionError("browser_unavailable")
-                error.operator_hint = "The browser disconnected. Restart the MCP server before resuming account actions."
+                error.operator_hint = self._disconnected_hint
                 raise error from None
             return self._browser
         runtime = None
@@ -943,9 +950,7 @@ class PlaywrightSessionPool:
                     from playwright.async_api import async_playwright
                 runtime = await async_playwright().start()
             await self._start_owned_processes(runtime)
-            headless = self.config_loader.get_setting("mcp.browser_headless", True)
-            if not isinstance(headless, bool):
-                raise SessionError("startup_failed")
+            headless = self._headless()
             channel = self.config_loader.get_setting("mcp.browser_channel",
                 self.config_loader.get_setting("browser_settings.channel", None))
             launch_options = {"headless": headless, "args": [
@@ -988,6 +993,28 @@ class PlaywrightSessionPool:
             logger.warning("%s is not installed; trying the next browser.", channel or "The bundled Chromium")
         raise SessionError("browser_unavailable")
 
+    def _headless(self) -> bool:
+        headless = self.config_loader.get_setting("mcp.browser_headless", True)
+        if not isinstance(headless, bool):
+            raise SessionError("startup_failed")
+        return headless
+
+    def _owner_lock(self, auth_token):
+        return AccountOwnerLock(hashlib.sha256(auth_token.encode("utf-8")).hexdigest(), self._lock_directory)
+
+    async def _make_room(self):
+        """Close the longest idle session when the limit is reached."""
+        if len(self._entries) < self.max_sessions:
+            return
+        candidates = [(key, value) for key, value in self._entries.items()
+                      if not value.lock.locked() and not value.closing]
+        if not candidates:
+            raise SessionError("session_limit")
+        oldest = min(candidates, key=lambda item: item[1].last_used)[0]
+        await self.close(oldest, _invalidate=False)
+        if self._closed:
+            raise SessionError("pool_closed")
+
     async def _cold_start(self, account_id):
         from .page import XBrowser
         context = None
@@ -998,18 +1025,10 @@ class PlaywrightSessionPool:
                 raise SessionError("inactive_account")
             cookies = load_account_cookies(account, self.config_loader)
             identity = next(c["value"] for c in cookies if c["name"] == "auth_token")
-            owner = AccountOwnerLock(hashlib.sha256(identity.encode("utf-8")).hexdigest(), self._lock_directory)
+            owner = self._owner_lock(identity)
             owner.acquire()
             proxy = resolve_account_proxy(self.config_loader, account)
-            if len(self._entries) >= self.max_sessions:
-                candidates = [(key, value) for key, value in self._entries.items()
-                              if not value.lock.locked() and not value.closing]
-                if not candidates:
-                    raise SessionError("session_limit")
-                oldest = min(candidates, key=lambda item: item[1].last_used)[0]
-                await self.close(oldest, _invalidate=False)
-                if self._closed:
-                    raise SessionError("pool_closed")
+            await self._make_room()
             browser = await self._get_browser()
             options = {"accept_downloads": False, "service_workers": "block"}
             if proxy:

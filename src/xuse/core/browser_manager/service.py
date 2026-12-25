@@ -59,6 +59,9 @@ class BrowserManager:
         self.effective_proxy: Optional[str] = None
         self.logged_in_handle: Optional[str] = None
 
+        if self.account_config.get('profile_id'):
+            # Its login, fingerprint and proxy exist only in the profile manager.
+            raise ValueError("An account with a profile_id cannot run in the Selenium backend.")
         self.effective_proxy = ProxyManager(self.config_loader).resolve(
             self.account_config.get('proxy'), account_id=self.account_config.get('account_id'))
 

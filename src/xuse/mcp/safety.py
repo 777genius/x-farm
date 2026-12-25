@@ -168,7 +168,7 @@ class SafetyStore:
             db.execute("UPDATE actions SET status=?,finished=? WHERE account=? AND action_id=?", (status, self.clock(), account, action_id))
 
     def pause(self, account, reason, *, preserve_manual=False):
-        allowed = {"login_required", "challenge", "rate_limited", "account_locked", "pin_required", "session_expired", "manual_pause"}
+        allowed = {"login_required", "challenge", "rate_limited", "account_locked", "account_suspended", "pin_required", "session_expired", "manual_pause"}
         reason = reason if reason in allowed else "challenge"
         with self._db() as db:
             if preserve_manual:

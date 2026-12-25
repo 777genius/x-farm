@@ -13,6 +13,8 @@ from xuse.browser.sessions import AccountOwnerLock, PatchrightSessionPool, Playw
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", os.environ.get("XUSE_TEST_BROWSER_DRIVERS", os.environ.get("XUSE_TEST_BROWSER_DRIVER", "patchright,playwright")).split(","))
 async def test_native_idle_reclamation_drains_owned_processes_and_reopens(driver, make_config_loader, tmp_path):
+    if driver == "camoucat":
+        pytest.skip("This checks the pools of the Chromium drivers.")
     assert driver in {"patchright", "playwright"}
     try:
         importlib.import_module(f"{driver}.async_api")

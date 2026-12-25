@@ -4,6 +4,7 @@ Menu variants are deliberately narrow. Missing controls mean unavailable, not
 permission to use private APIs or act on a nearby post/conversation.
 """
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 
@@ -266,7 +267,7 @@ class ControlsMixin:
         return await self._collect(limit, route=self.page.url, view_validator=verify_view)
 
     async def _post_toggle(self, url, action, before, after, confirm=None):
-        card, _, target = await self._target(url, wait_for_target=True)
+        card, _, target = await self._action_target(url, wait_for_target=True)
         source, inverse = self._target_control(card, before), self._target_control(card, after)
         await self._verify_action_target(card, target)
         if await inverse.count() == 1 and await inverse.is_visible() and not await source.count():
@@ -309,6 +310,8 @@ class ControlsMixin:
         from .page import _handle
         handle = _handle(handle)
         await self.navigate('https://x.com/' + handle)
+        if modern := await self._modern_relationship(handle):
+            return await self._unfollow_modern(handle, *modern)
         header = self.page.get_by_test_id('UserName').filter(has=self.page.get_by_text(re.compile('^@' + re.escape(handle) + '$', re.I), exact=True))
         await self._wait_visible(header)
         await self._verify_profile_target(header, handle)
@@ -342,7 +345,7 @@ class ControlsMixin:
         return self._result('unfollow_profile', handle=handle, observed='follow_control')
 
     async def _reviewed_post(self, url, expected_text):
-        card, data, target = await self._target(url, wait_for_target=True)
+        card, data, target = await self._action_target(url, wait_for_target=True)
         own = {str(h).lstrip('@').lower() for h in self.account.get('self_handles', [])}
         if not data.get('handle') or data['handle'].lstrip('@').lower() not in own:
             raise BrowserActionError('ownership_unverified')
@@ -367,10 +370,21 @@ class ControlsMixin:
             self._target_control(card, 'caret'), check='post_menu_caret', root=card, expected=target, include_folder=False,
         )
         await self._verify_review(card, target, expected_text)
-        await button.click()
         menu = self.page.get_by_role('menu')
+        if await button.get_attribute('data-testid') is None:
+            # The new layout names the button that opened the menu; no other menu qualifies.
+            trigger = await button.get_attribute('id')
+            if not trigger:
+                raise await self._dom_error('unsupported_dom', 'post_menu_caret_unnamed', root=card, expected=target, include_folder=False)
+            menu = self.page.locator('[role="menu"][aria-labelledby=' + json.dumps(trigger) + ']')
+        if await button.get_attribute('data-testid') is None:
+            await self._open_modern_menu(button, menu)
+        else:
+            await button.click()
         await self._wait_visible(menu)
         await self._control_one(menu, check='post_menu_container', expected=target, include_folder=False)
+        # The new layout opens the menu with a spinner and adds its items later, all at once.
+        await self._wait_visible(menu.get_by_role('menuitem'))
         option = await self._control_one(menu.get_by_role('menuitem', name=label, exact=True), 'feature_unavailable')
         await self._verify_review(card, target, expected_text)
         return option
@@ -378,17 +392,20 @@ class ControlsMixin:
     @safe('outcome_unknown')
     async def delete_tweet(self, url, expected_text):
         card, target = await self._reviewed_post(url, expected_text)
-        if await self._visible(self.page.get_by_test_id('toast')):
+        if await self._visible(self._toasts()):
             raise await self._dom_error('unsupported_dom', 'delete_tweet_toast_present', expected=target, include_folder=False)
         option = await self._post_menu(card, target, expected_text, 'Delete')
         await option.click()
-        dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
+        from .modern_write import _MODERN_DIALOG
+        modern = self.page.locator(_MODERN_DIALOG).filter(has=self.page.get_by_role('heading', name='Delete post?', exact=True))
+        dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm')).or_(modern)
         await self._wait_visible(dialog)
         await self._control_one(dialog, check='delete_tweet_confirm_dialog', expected=target, include_folder=False)
         if not re.search(r'Delete (?:post|Tweet)\?', await dialog.inner_text(), re.I):
             raise await self._dom_error('unsupported_dom', 'delete_tweet_confirm_prompt_mismatch', root=dialog, expected=target, include_folder=False)
         confirm = await self._control_one(
-            dialog.get_by_test_id('confirmationSheetConfirm'),
+            modern.get_by_role('button', name='Delete', exact=True) if await modern.count()
+            else dialog.get_by_test_id('confirmationSheetConfirm'),
             check='delete_tweet_confirm_button', root=dialog, expected=target, include_folder=False,
         )
         await self._verify_review(card, target, expected_text)
@@ -396,7 +413,7 @@ class ControlsMixin:
         await confirm.click()
 
         async def observed():
-            toast = self.page.get_by_test_id('toast').filter(has_text=re.compile(r'^(?:Your (?:post|Tweet) was deleted|Post deleted)\.?$', re.I))
+            toast = self._toasts().filter(has_text=re.compile(r'^(?:Your (?:post|Tweet) was deleted|Post deleted)\.?$', re.I))
             return await toast.count() == 1 and await toast.is_visible() and await self._find_target(target) is None
         await self._control_observe(observed)
         return self._result('delete_tweet', tweet_id=target, observed='deletion_toast_and_target_absent')

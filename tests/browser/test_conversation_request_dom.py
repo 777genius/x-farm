@@ -738,11 +738,11 @@ async def test_chat_embed_load_error_retry_button_recovers_inbox(app):
 async def test_chat_embed_load_error_without_button_reloads_and_recovers_inbox(app):
     loads = 0
     error_doc = (
-        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        '<!doctype html><html lang="en"><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
         + embed_load_error_document(has_button=False)
     )
     ok_doc = (
-        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        '<!doctype html><html lang="en"><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
         + request_spa_document()
     )
 
@@ -794,17 +794,17 @@ async def test_chat_embed_load_error_persistent_raises_chat_unavailable_fast(app
 async def test_chat_embed_load_error_reload_to_pin_raises_pin_required(app, pin_mode):
     loads = 0
     error_doc = (
-        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        '<!doctype html><html lang="en"><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
         + embed_load_error_document(has_button=False)
     )
     if pin_mode == "standard":
         pin_doc = (
-            '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+            '<!doctype html><html lang="en"><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
             '<main><h1>Enter your PIN</h1><input type="password" inputmode="numeric" name="pin"></main>'
         )
     else:
         pin_doc = (
-            '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+            '<!doctype html><html lang="en"><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
             '<div id="host"></div><script>'
             'history.replaceState(null,"","/i/chat/pin/recovery");'
             'const s=document.querySelector("#host").attachShadow({mode:"open"});'

@@ -229,7 +229,7 @@ async def test_external_redirect_fails_closed_even_with_matching_post_dom(native
         if route.request.url == URL:
             await route.fulfill(status=302, headers={"location": "https://outside.invalid/post"}, body="")
         else:
-            await route.fulfill(status=200, content_type="text/html", body=card("123"))
+            await route.fulfill(status=200, content_type="text/html", body='<html lang="en">' + card("123"))
 
     await context.route("**/*", intercept)
     try:

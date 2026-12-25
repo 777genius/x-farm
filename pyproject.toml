@@ -58,6 +58,10 @@ dev = [
     "twine>=7.0.0,<8",
 ]
 
+# Not on PyPI, so this stays out of the published package metadata.
+[dependency-groups]
+profiles = ["camoufox-profile-manager==0.7.2"]
+
 [project.scripts]
 x-use = "xuse.cli:app"
 # Registry runners invoke the package name without the interactive CLI subcommand.
@@ -73,6 +77,12 @@ where = ["src"]
 xuse = ["skills_pack/*/SKILL.md"]
 
 [tool.uv]
+# The manager pins the camoufox 0.5.10b3 pre-release; use the stable release,
+# which installs Camoucat and its paired browser.
+override-dependencies = ["camoufox[geoip]==0.5.11", "camoucat[geoip]==0.5.12"]
 # The package version and description are dynamic build inputs. Track them so
 # an editable sync after a version bump cannot reuse stale distribution metadata.
 cache-keys = [{file = "pyproject.toml"}, {file = "src/xuse/__init__.py"}, {file = "README.md"}, {file = "LICENSE"}]
+
+[tool.uv.sources]
+camoufox-profile-manager = { url = "https://github.com/polyackiy/camoufox-profile-manager/releases/download/v0.7.2/camoufox_profile_manager-0.7.2-py3-none-any.whl" }

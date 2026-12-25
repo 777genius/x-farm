@@ -17,6 +17,11 @@ from xuse.models import MediaItem, ScrapedTweet
 from .analytics import AnalyticsMixin
 from .errors import BrowserActionError, BrowserBlocked, SessionError
 from .messaging import MessagingMixin
+from .composer_text import ensure_empty, type_reviewed
+from .modern_follow import ModernFollowMixin
+from .modern_lists import ModernListsMixin
+from .modern_write import _MODERN_COMPOSER, _SENT_TOAST, ModernWriteMixin, _reply_route
+from .page_health import PageHealthMixin
 from .notifications import NotificationsMixin
 from .controls import ControlsMixin
 
@@ -38,6 +43,9 @@ _MODERN_CONTROLS = {
     "removeBookmark": '[data-engagement-action="bookmark"] button[aria-pressed="true"]',
     "retweet": '[data-engagement-action="retweet"] button[aria-pressed="false"]',
     "unretweet": '[data-engagement-action="retweet"] button[aria-pressed="true"]',
+    "reply": '[data-engagement-action="reply"] button',
+    "repostMenu": '[data-engagement-action="retweet"] button',
+    "caret": '[data-slot="xds-menu-trigger"][aria-label="More"]:not([data-composer] *)',
 }
 _MODERN_MENU_ITEMS = {"retweetConfirm": "Repost", "unretweetConfirm": "Undo repost"}
 _ELIGIBLE_CARD = r"""card => {
@@ -132,6 +140,12 @@ def _posted_at(tweet_id):
         return None
     created = datetime.fromtimestamp(((value >> 22) + 1288834974657) / 1000, tz=timezone.utc)
     return created if created < datetime.now(timezone.utc) + timedelta(days=1) else None
+
+
+def _posted_since(tweet_id, since):
+    """False for a post whose ID dates it before the click; old sequential IDs carry no date."""
+    posted = _posted_at(tweet_id)
+    return posted is None or posted >= since - timedelta(minutes=2)
 
 
 def tweet_from_snapshot(data):
@@ -275,7 +289,7 @@ _MODERN_SNAPSHOT = r"""card => {
   const stamp = time && time.querySelector('time[datetime]');
   const verified = author ? author.querySelector('[aria-label="Verified account"]') :
     all('[aria-label="Verified account"]')[0];
-  return {status_url:coherent ? time.getAttribute('href') : null,
+  return {modern:true, status_url:coherent ? time.getAttribute('href') : null,
     text:text ? text.innerText : '', handle,
     name:name ? name.textContent.trim() || null : null,
     created_at:stamp ? stamp.getAttribute('datetime') : null,
@@ -308,7 +322,10 @@ _MODERN_PROFILE = r"""handle => {
   const bio = header.querySelector('div[dir="auto"]:not(a *, button *, article *)');
   const followers = link('/verified_followers') || link('/followers');
   const following = link('/following');
-  const messages = [...header.querySelectorAll('button')].filter(node => visible(node) && !node.closest('article') &&
+  // The buttons can be a sibling of the details; everything above the tabs is the header.
+  const tabs = header.closest('main').querySelector('[role="tablist"]');
+  const messages = [...(tabs ? header.closest('main') : header).querySelectorAll('button')].filter(node =>
+    (!tabs || node.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING) && visible(node) && !node.closest('article') &&
     (node.getAttribute('aria-label') || node.innerText).trim() === 'Message');
   return {name:h1.innerText.trim() || null, bio:bio ? bio.innerText.trim() : '',
     location:row('icon-location-pin'), website:row('icon-link'), joined:row('icon-calendar'),
@@ -317,9 +334,8 @@ _MODERN_PROFILE = r"""handle => {
       !node.children.length && node.textContent.trim() === 'Follows you' && visible(node)),
     can_message:messages.length === 1 && !messages[0].disabled && messages[0].getAttribute('aria-disabled') !== 'true'};
 }"""
+_INTERRUPTED = re.compile(r"NS_BINDING_ABORTED|net::ERR_ABORTED|interrupted by another navigation")
 _VISIBLE_SNAPSHOT = "card => (" + _ELIGIBLE_CARD + ")(card) ? (" + _SNAPSHOT + ")(card) : null"
-
-
 def _safe(reason="read_failed"):
     def decorate(function):
         @functools.wraps(function)
@@ -334,7 +350,7 @@ def _safe(reason="read_failed"):
     return decorate
 
 
-class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin):
+class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollowMixin, ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin):
     backend = "playwright"
     action_confirmation_timeout_ms = 15000
     navigation_reuse_seconds = 30
@@ -343,12 +359,18 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         self.page = page
         self.account = account or {}
         self._reusable_navigation = None
+        self._watch_health(page)
 
     @staticmethod
     def _result(action, status="confirmed", **evidence):
         return {"action": action, "success": True, "status": status, "evidence": evidence}
 
     def _before_write(self):
+        self._check_suspended()
+        # Set by a pool whose network route can drop while the session stays open.
+        route_guard = getattr(self, "route_guard", None)
+        if route_guard is not None:
+            route_guard()
         validator = getattr(self, "action_validator", None)
         if validator is not None:
             validator()
@@ -387,6 +409,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         Returns True only when the proven document was reused; fresh loads retain
         the existing None return value.
         """
+        self._check_suspended()
         validate_x_url(url)
         if not isinstance(refresh, bool) or (ready is not None and not callable(ready)):
             raise BrowserActionError("invalid_input")
@@ -402,7 +425,14 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     if self.page.url == url and document == await self._document_identity():
                         return True
         self._reusable_navigation = None
-        response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        self._damaged_script = False
+        try:
+            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except Exception as error:
+            # X moves by itself after some actions, and its move can cancel this one. Loading a page is safe to repeat.
+            if not _INTERRUPTED.search(str(error)):
+                raise
+            response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
         if response is not None and response.status == 429:
             raise BrowserBlocked("rate_limited")
         if response is not None and response.status in (401, 403):
@@ -426,6 +456,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     @_safe()
     async def check_blocked(self):
+        self._check_suspended()
         path = urlsplit(self.page.url).path.lower()
         if path.startswith(("/i/flow/login", "/i/jf/onboarding", "/login", "/logout")):
             raise BrowserBlocked("login_required")
@@ -434,7 +465,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         checks = [
             ("challenge", self.page.locator('iframe[src*="captcha"], iframe[src*="arkoselabs"], [data-testid="ocfEnterTextTextInput"]')),
             ("challenge", self.page.get_by_text(re.compile(r"^(?:Verify you are human|Authenticate your account|Help us keep your account safe)$", re.I))),
-            ("account_locked", self.page.get_by_text(re.compile(r"^(?:Your account is locked|Your account is suspended|Account suspended|Your account has been locked)$", re.I))),
+            ("account_locked", self.page.get_by_text(re.compile(r"^(?:Your account is locked|Your account has been locked)$", re.I))),
+            ("account_suspended", self.page.get_by_text(re.compile(r"^(?:Your account is suspended|Account suspended)$", re.I))),
             ("rate_limited", self.page.get_by_text(re.compile(r"^(?:Rate limit exceeded|You are rate limited|You have reached your daily limit.*)$", re.I))),
             ("login_required", self.page.get_by_test_id("loginButton")),
         ]
@@ -446,11 +478,13 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 ("pin_required", self.page.locator('input[name="pin"], input[autocomplete="one-time-code"], input[data-testid*="pin"], input[type="password"]')),
                 ("pin_required", self.page.get_by_text(re.compile(r"^(?:Enter (?:your )?(?:PIN|passcode)|Unlock your messages)$", re.I))),
             ])
-        if not await functools.reduce(lambda union, locator: union.or_(locator), [locator for _, locator in checks]).count():
+        foreign = self._foreign_interface()
+        if not await functools.reduce(lambda union, locator: union.or_(locator), [locator for _, locator in checks], foreign).count():
             return
         for reason, locator in checks:
             if await self._any_visible(locator):
                 raise BrowserBlocked(reason)
+        await self._check_language(foreign)
 
     async def _sample_cards(self):
         """Read every rendered card at once; X drops cards between two calls."""
@@ -472,12 +506,20 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
         await verify_route()
         samples = await self._snapshots()
-        if not samples and not await self._is_visible(self.page.locator(_CARD)):
-            empty = self.page.get_by_text(re.compile(r"^(?:No results for.*|No posts yet|This account doesn.t exist|These posts are protected)$", re.I))
-            if await self._is_visible(empty):
+        cards = self.page.locator(_CARD)
+        if not samples and not await self._is_visible(cards):
+            # X fills an empty profile with setup tips or suggestions; its header still counts the posts.
+            unused = self.page.locator("main").filter(has=self.page.get_by_text("0 posts", exact=True)).get_by_role(
+                "heading", name=re.compile(r"^(?:Let.s get you set up|Who to follow)$"))
+            empty = self.page.get_by_text(re.compile(r"^(?:No results for.*|No posts yet|You haven.t replied yet|This account doesn.t exist|These posts are protected)$", re.I)).or_(unused)
+            try:
+                await self._wait_visible(cards.or_(empty).locator("visible=true"))
+            except BrowserActionError:
+                await self._check_loaded()
+                raise
+            if not await self._any_visible(cards) and await self._any_visible(empty):
                 await verify_route()
                 return []
-            await self._wait_visible(self.page.locator(_CARD))
             samples = await self._snapshots()
         tweets, quiet, recognized = {}, 0, False
         for step in range(min(12, 2 + (limit + 7) // 8)):
@@ -571,6 +613,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                                             ':scope:not([data-testid="tweet"]) a[href=' + href + ']' + _MODERN_OWN +
                                             ':not(:is(' + _WRITTEN + ') *)')
                 bound = card.filter(has=primary)
+                # The new layout inserts parent posts above, so there identity comes before position.
+                if data.get("modern") and await cards.filter(has=primary).count() == 1:
+                    bound = cards.filter(has=primary)
                 if await bound.count() == 1 and await bound.is_visible():
                     matches.append((bound, data))
         return matches[0] if len(matches) == 1 else None
@@ -609,7 +654,10 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 raise BrowserActionError("unsupported_dom")
             menu = self.page.locator('[role="menu"][aria-labelledby=' + json.dumps(trigger_id) + ']:visible')
             control = menu.get_by_role("menuitem", name=_MODERN_MENU_ITEMS[testid], exact=True)
-        await trigger.click()
+        if await trigger.get_attribute("data-testid") is None:
+            await self._open_modern_menu(trigger, control)
+        else:
+            await trigger.click()
         await self._wait_visible(control)
         if await control.count() != 1:
             raise BrowserActionError("unsupported_dom")
@@ -751,7 +799,12 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if self.page.url.rstrip("/").lower() != target.lower():
             raise BrowserActionError("profile_mismatch")
         column = self.page.get_by_test_id("primaryColumn")
-        await self._wait_visible(column)
+        modern = self.page.locator('main [role="tab"][aria-selected="true"]')
+        await self._wait_visible(column.or_(modern).locator("visible=true"))
+        if not await column.count():
+            connections = await self._modern_connections(target, limit)
+            return {"handle": handle, "relationship": relationship, "connections": connections,
+                    "count": len(connections), "partial": True, "pagination": "visible_only", "source": "browser_dom"}
         if await column.count() != 1:
             raise BrowserActionError("unsupported_dom")
         rows = column.get_by_test_id("UserCell")
@@ -801,7 +854,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     @_safe("outcome_unknown")
     async def like(self, url):
-        card, _, target = await self._target(url)
+        card, _, target = await self._action_target(url)
         inverse = self._target_control(card, "unlike")
         if await self._is_visible(inverse):
             await self._verify_action_target(card, target)
@@ -820,7 +873,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     @_safe("outcome_unknown")
     async def retweet(self, url):
-        card, _, target = await self._target(url)
+        card, _, target = await self._action_target(url)
         inverse = self._target_control(card, "unretweet")
         if await self._is_visible(inverse):
             await self._verify_action_target(card, target)
@@ -843,6 +896,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def follow(self, handle):
         handle = _handle(handle)
         await self.navigate("https://x.com/" + handle)
+        if modern := await self._modern_relationship(handle):
+            return await self._follow_modern(handle, *modern)
         header = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
         await self._wait_visible(header)
         region = header.first.locator('xpath=ancestor::div[.//button[substring(@data-testid, string-length(@data-testid)-6)="-follow" or substring(@data-testid, string-length(@data-testid)-8)="-unfollow"]][1]')
@@ -870,14 +925,17 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             raise BrowserActionError("invalid_input")
         return text
 
-    async def _observe_submission(self, before, text, action, target=None):
+    async def _observe_submission(self, before, text, action, target=None, *, modern=False):
+        viewing = False
+        clicked = datetime.now(timezone.utc)
         deadline = time.monotonic() + self.action_confirmation_timeout_ms / 1000
         own = {str(value).removeprefix("@").lower() for value in (self.account.get("self_handles") or [])}
         while time.monotonic() < deadline:
             await self.check_blocked()
             for data in await self._snapshots():
                 tweet = tweet_from_snapshot(data)
-                if not tweet or tweet.tweet_id in before or tweet.text_content != text:
+                if (not tweet or tweet.tweet_id in before or tweet.text_content != text
+                        or not _posted_since(tweet.tweet_id, clicked)):
                     continue
                 if own and str(tweet.user_handle).removeprefix("@").lower() not in own:
                     continue
@@ -885,15 +943,25 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     continue
                 return self._result(action, tweet_id=tweet.tweet_id, tweet_url=str(tweet.tweet_url),
                                     reply_to=target, observed="new_own_permalink_and_text")
+            if viewing:
+                sent = await self._opened_sent_post(before, own, clicked)
+                if sent:
+                    return self._result(action, tweet_id=sent[0], tweet_url=f"https://x.com/{sent[1]}/status/{sent[0]}",
+                                        reply_to=target, observed="submission_toast_and_new_permalink")
+                await asyncio.sleep(0.25)
+                continue
+            if modern and own and await self._view_sent_post():
+                viewing = True
+                continue
             toast = self.page.get_by_test_id("toast")
             if await self._is_visible(toast):
                 text_value = await toast.first.inner_text()
-                if re.search(r"\bYour (?:post|reply) was sent\b", text_value, re.I):
+                if _SENT_TOAST.search(text_value):
                     links = toast.first.locator('a[href*="/status/"]')
                     for index in range(min(await links.count(), 8)):
                         href = await links.nth(index).get_attribute("href")
                         identifier = status_id(href)
-                        if identifier and identifier not in before:
+                        if identifier and identifier not in before and _posted_since(identifier, clicked):
                             return self._result(action, tweet_id=identifier,
                                                 tweet_url=urljoin("https://x.com", href), reply_to=target,
                                                 observed="submission_toast_and_new_permalink")
@@ -901,6 +969,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         raise BrowserActionError("outcome_unknown")
 
     async def _submission_baseline(self):
+        await self._wait_out_sent_toast()
         identifiers = {status_id(data.get("status_url")) for data in await self._snapshots()}
         toast = self.page.get_by_test_id("toast")
         if await self._is_visible(toast):
@@ -912,6 +981,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def _verify_reply_target(self, composer, target, original=None, route=None):
         if route is not None and self.page.url != route:
             raise BrowserActionError("tweet_not_found")
+        if await self._is_modern(composer):
+            return await self._verify_modern_reply_target(composer, target, original)
         originals = composer.locator(_LEGACY_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
         count = await originals.count()
         if count != 1:
@@ -974,6 +1045,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         raise BrowserActionError("tweet_not_found")
 
     async def _verify_quote_target(self, composer, author):
+        # On the new layout `author` is the whole verified quoted post.
+        if await self._is_modern(composer):
+            return await self._verify_modern_quote_target(composer, author)
         handles = composer.get_by_text(re.compile("^@" + re.escape(author) + "$", re.I), exact=True)
         if await handles.count() < 1 or not await handles.first.is_visible():
             raise BrowserActionError("tweet_not_found")
@@ -992,9 +1066,12 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
-        textbox = await self._wait_visible(composer.get_by_test_id("tweetTextarea_0"))
-        if (await textbox.inner_text()).strip():
-            raise BrowserActionError("composer_not_empty")
+        modern = await self._is_modern(composer)
+        if modern:
+            await self._prepare_modern_submit(media)
+        fields, buttons = self._composer_controls(composer, action, modern)
+        textbox = await self._wait_visible(fields)
+        await ensure_empty(textbox)
         if media:
             if not isinstance(media, (list, tuple)) or not 1 <= len(media) <= 4:
                 raise BrowserActionError("media_invalid")
@@ -1008,29 +1085,37 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 raise BrowserActionError("unsupported_dom")
             await upload.set_input_files(paths)
             await self._wait_visible(composer.get_by_test_id("attachments"))
-        await textbox.fill(text)
-        button = await self._wait_visible(composer.get_by_test_id("tweetButton"))
-        if not await button.is_enabled():
-            raise BrowserActionError("send_disabled")
-        before = await self._submission_baseline()
-        if target is not None:
-            await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
-        if quote_author is not None:
-            await self._verify_quote_target(composer, quote_author)
-        if reply_route is not None and self.page.url != reply_route:
-            raise BrowserActionError("tweet_not_found")
-        if submission_route is not None:
-            if (await composer.locator('[data-testid="tweetTextarea_0"]:visible').count() != 1
-                    or await composer.locator('[data-testid="tweetButton"]:visible').count() != 1
-                    or self.page.url != submission_route):
-                raise BrowserActionError("unsupported_dom")
+
+        async def verify():
+            before = await self._submission_baseline() | {target}
+            if target is not None:
+                await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
+            if quote_author is not None:
+                await self._verify_quote_target(composer, quote_author)
+            if reply_route is not None and self.page.url != reply_route:
+                raise BrowserActionError("tweet_not_found")
+            if submission_route is not None or modern:
+                if (await fields.count() != 1 or await buttons.count() != 1
+                        or self.page.url != (submission_route or reply_route)):
+                    raise BrowserActionError("unsupported_dom")
+            return before
+
+        async def on_disabled():
+            if modern:
+                await self._check_loaded()
+
+        button, before = await type_reviewed(text, textbox, lambda: self._wait_visible(buttons), verify,
+                                             modern=modern, on_disabled=on_disabled)
         self._before_write()
         await button.click()
-        return await self._observe_submission(before, text, action, target)
+        return await self._observe_submission(before, text, action, target, modern=modern)
 
     async def _visible_composer(self):
         buttons = self.page.locator('[data-testid="tweetButton"]:visible')
-        await self._wait_visible(buttons)
+        modern = self.page.locator(_MODERN_COMPOSER)
+        await self._wait_visible(buttons.or_(modern))
+        if await modern.count():
+            return await self._modern_composer(modern, buttons)
         if await buttons.count() != 1:
             raise BrowserActionError("unsupported_dom")
         composer = buttons.locator('xpath=ancestor::*[@role="dialog"][1]')
@@ -1044,7 +1129,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     async def _open_quote_composer(self, url):
         """Open X's quote composer from the exact target's repost menu."""
-        card, original, target = await self._target(url)
+        card, original, target = await self._action_target(url)
+        if original.get("modern"):
+            return await self._open_modern_quote(card, original, target)
         source_route = self.page.url
         quoted = tweet_from_snapshot(original)
         if quoted is None or not quoted.user_handle:
@@ -1096,19 +1183,19 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     @_safe("outcome_unknown")
     async def reply(self, url, text, media=None, media_manifest=None):
         text = self._text(text)
-        card, original, target = await self._target(url)
+        card, original, target = await self._action_target(url)
         source_route = self.page.url
         if status_id(source_route) != target:
             raise BrowserActionError("tweet_not_found")
-        if await self.page.locator('[data-testid="tweetButton"]:visible').count():
+        if await self.page.locator('[data-testid="tweetButton"]:visible, ' + _MODERN_COMPOSER).count():
             raise BrowserActionError("composer_not_empty")
-        button = await self._wait_visible(self._target_control(card, "reply"))
+        button = await self._action_button(card, "reply")
         await self._verify_action_target(card, target)
         await button.click()
         composer = await self._visible_composer()
         reply_route = self.page.url
         validate_x_url(reply_route)
-        if reply_route not in (source_route, "https://x.com/compose/post"):
+        if reply_route not in (source_route, "https://x.com/compose/post", _reply_route(target)):
             raise BrowserActionError("tweet_not_found")
         return await self._submit(text, composer, "reply", target=target, media=media, media_manifest=media_manifest,
                                   reply_snapshot=original, reply_route=reply_route)

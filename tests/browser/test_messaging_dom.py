@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import pytest
 import pytest_asyncio
 
+from camoucat_driver import camoucat_browser
 from xuse.browser.errors import BrowserActionError, BrowserBlocked
 from xuse.browser.page import XBrowser
 
@@ -31,6 +32,10 @@ _DRIVERS = os.environ.get(
 @pytest_asyncio.fixture(scope="module", loop_scope="module", params=_DRIVERS)
 async def native_browser(request):
     driver = request.param
+    if driver == "camoucat":
+        async with camoucat_browser() as browser:
+            yield browser
+        return
     if driver not in {"patchright", "playwright"}:
         pytest.fail("Unsupported offline browser-test driver.")
     try:
@@ -85,7 +90,7 @@ class FixtureApp:
 
     def document(self, path, body):
         self.documents[path] = (
-            '<!doctype html><meta charset="utf-8"><title>Offline inbox fixture</title>'
+            '<!doctype html><html lang="en"><meta charset="utf-8"><title>Offline inbox fixture</title>'
             '<button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
             '<style>[hidden]{display:none!important} textarea{display:block;width:350px;height:90px} '
             '[contenteditable]{display:block;white-space:pre-wrap;min-height:90px;width:350px} '

@@ -11,7 +11,7 @@ _KINDS = frozenset({"read", "post", "reply", "like", "retweet", "message",
                     "follow", "unlock", "bookmark", "inbox"})
 _STATES = frozenset({"cold", "starting", "ready", "busy", "closing", "disconnected", "closed"})
 _PAUSES = frozenset({"manual_pause", "pin_required", "challenge", "rate_limited",
-                     "login_required", "account_restricted", "account_locked", "session_expired"})
+                     "login_required", "account_restricted", "account_locked", "account_suspended", "session_expired"})
 
 
 def _number(value: Any) -> bool:
@@ -24,6 +24,21 @@ def _number(value: Any) -> bool:
 
 def _count(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _judge_profile_account(criteria, recommendations, blockers):
+    """A profile keeps the login and the proxy, so their absence here is not a failure."""
+    blockers[:] = [item for item in blockers if item != "invalid_or_missing_cookies"]
+    recommendations[:] = [item for item in recommendations if item["criterion"] not in ("cookies", "proxy")]
+    for item in criteria:
+        if item["id"] == "cookies":
+            item.update(status="unknown", points=0)
+            item["evidence"].update(valid=None, validation="profile_manager")
+    recommendations.extend((
+        {"criterion": "cookies", "priority": "informational",
+         "action": "The login is kept in the browser profile and checked when its session starts."},
+        {"criterion": "proxy", "priority": "recommended",
+         "action": "The proxy is set in the profile manager; without one the profile starts only behind a VPN."}))
 
 
 def score_account_health(*, config: Dict[str, Any], cookies: Dict[str, Any],
@@ -82,6 +97,10 @@ def score_account_health(*, config: Dict[str, Any], cookies: Dict[str, Any],
         None if proxy_valid is True else "Validate the configured proxy route and pool without silently falling back to a direct connection.", "required" if proxy_valid is False else "recommended")
     if proxy_valid is False:
         blockers.append("invalid_proxy")
+
+    in_profile = cookies.get("source") == "profile"
+    if in_profile:
+        _judge_profile_account(criteria, recommendations, blockers)
 
     state = session.get("state") if session.get("state") in _STATES else "unknown"
     transport_ready = (state in ("ready", "busy") and session.get("browser_connected") is True
@@ -179,7 +198,7 @@ def score_account_health(*, config: Dict[str, Any], cookies: Dict[str, Any],
 
     unknown = sum(item["max_points"] for item in criteria if item["status"] == "unknown")
     readiness = ("blocked" if blockers else "paused" if paused else "waiting" if waits else
-                 "incomplete" if not available or proxy_valid is None or not outcomes_known or not budgets_known else
+                 "incomplete" if not available or (proxy_valid is None and not in_profile) or not outcomes_known or not budgets_known else
                  "local_checks_passed" if transport_ready else "unverified")
     return {"score": sum(item["points"] for item in criteria), "max_score": 100,
             "assessment": "local_operational_readiness", "readiness": readiness,

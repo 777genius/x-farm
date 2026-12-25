@@ -35,5 +35,6 @@ _REASONS = frozenset({
     "send_disabled", "composer_not_empty", "send_unconfirmed", "unlock_failed",
     "recipient_blocked", "recipient_unverified", "profile_mismatch",
     "stale_review", "ownership_unverified", "feature_unavailable",
-    "acceptance_required", "chat_unavailable",
+    "acceptance_required", "chat_unavailable", "unsupported_language", "vpn_required",
+    "account_suspended", "page_not_loaded",
 })
