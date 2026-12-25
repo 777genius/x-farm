@@ -1,11 +1,15 @@
 """Models and rules. Standard library only."""
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+import re
+import unicodedata
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
 LIKE, REPLY, POST = "like", "reply", "post"
+
+_LINK = re.compile(r"(?i)(https?://|www\.|[\w-]\.[a-z]{2,}(?![\w-]))")
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,34 @@ class QueueRow:
     schedule_id: str | None = None
 
 
+def choose(scored: list[Scored], accounts: list[str], max_likes: int, max_replies: int) -> list[Action]:
+    """Hand posts out best first, round robin; one post belongs to one account."""
+    room = {account: {LIKE: max_likes, REPLY: max_replies} for account in accounts}
+    actions, turn = [], 0
+    for item in sorted(scored, key=lambda entry: -entry.score):
+        wanted = [kind for kind, on in ((LIKE, item.like), (REPLY, item.reply)) if on]
+        for step in range(len(accounts)):
+            index = (turn + step) % len(accounts)
+            account = accounts[index]
+            kinds = [kind for kind in wanted if room[account][kind] > 0]
+            if not kinds:
+                continue
+            post = item.post
+            for kind in kinds:
+                room[account][kind] -= 1
+                actions.append(Action(0, account, kind, post.tweet_id, post.url, post.author,
+                                      post.text, item.score, item.reason))
+            turn = index + 1
+            break
+    return actions
+
+
+def number(actions: list[Action], accounts: list[str]) -> tuple[Action, ...]:
+    """Group by account in flow order and number from 1 across the whole batch."""
+    ordered = sorted(actions, key=lambda item: accounts.index(item.account))
+    return tuple(replace(item, n=n) for n, item in enumerate(ordered, 1))
+
+
 def batch_digest(batch: Batch) -> str:
     canonical = json.dumps(asdict(batch), sort_keys=True, ensure_ascii=False,
                            separators=(",", ":"), default=datetime.isoformat)
@@ -135,6 +167,24 @@ def review_refusal(batch: Batch, decided: bool, now: datetime, ttl: timedelta) -
 
 def is_due(at: datetime, now: datetime, max_late: timedelta) -> bool:
     return at <= now <= at + max_late
+
+
+def _is_hidden(char: str) -> bool:
+    # A newline and the emoji joiner are the only invisible characters a text may carry.
+    return unicodedata.category(char) in ("Cc", "Cf") and char not in "\n\u200d"
+
+
+def check_text(text: str, max_chars: int, allow_links: bool) -> str | None:
+    """Why a text cannot be published, or None. Texts are never trimmed."""
+    if not text.strip():
+        return "пустой текст"
+    if len(text) > max_chars:
+        return f"длиннее {max_chars} символов"
+    if not allow_links and _LINK.search(text):
+        return "содержит ссылку"
+    if any(map(_is_hidden, text)):
+        return "содержит невидимые управляющие символы"
+    return None
 
 
 def outcome_of(queue_status: str, ledger_status: str | None) -> Outcome:

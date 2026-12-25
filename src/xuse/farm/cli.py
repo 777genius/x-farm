@@ -1,4 +1,5 @@
 """`x-farm` commands: input and output only."""
+import asyncio
 import functools
 import sys
 import unicodedata
@@ -25,8 +26,8 @@ def command(name: str):
                 raise
             except (ConfigError, ValueError) as exc:
                 _fail(str(exc), 2)
-            except (RuntimeError, OSError) as exc:
-                _fail(str(exc), 1)
+            except Exception as exc:
+                _fail(str(exc) or type(exc).__name__, 1)
         return app.command(name)(wrapper)
     return register
 
@@ -64,6 +65,17 @@ def check():
     project = bootstrap.load_project(settings)
     typer.echo(f"Конфиги в порядке. Флоу: {', '.join(project.flows) or 'нет'}. "
                f"Постов в расписании: {len(project.posts)}.")
+
+
+@command("run")
+def run(flow: str):
+    """Собрать пачку сейчас."""
+    async def main():
+        async with bootstrap.open_app(browser=True) as app:
+            return await app.run_flow(flow)
+
+    batch = asyncio.run(main())
+    typer.echo(f"Пачка {batch.id}: действий {len(batch.actions)}. Дальше: x-farm review {batch.id}")
 
 
 @command("batches")
