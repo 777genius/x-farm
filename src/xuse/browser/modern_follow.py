@@ -45,10 +45,11 @@ class ModernFollowMixin:
             raise BrowserActionError("unsupported_dom")
         await self._verify_profile_target(identity, handle)
         self._before_write()
-        async with self._server_confirmation("follow", handle=handle):
+        async with self._server_confirmation("follow", handle=handle) as by_button:
             await follow.click()
-            await self._observe_relationship(identity, handle, following, follow)
-        return self._result("follow", handle=handle, observed="following_control")
+            if by_button:
+                await self._observe_relationship(identity, handle, following, follow)
+        return self._result("follow", handle=handle, observed="following_control" if by_button else "server_answer")
 
     async def _unfollow_modern(self, handle, identity, follow, following):
         from .modern_write import _MODERN_DIALOG
@@ -67,7 +68,8 @@ class ModernFollowMixin:
             raise BrowserActionError("unsupported_dom")
         await self._verify_profile_target(identity, handle)
         self._before_write()
-        async with self._server_confirmation("unfollow", handle=handle):
+        async with self._server_confirmation("unfollow", handle=handle) as by_button:
             await confirm.click()
-            await self._observe_relationship(identity, handle, follow, following)
-        return self._result("unfollow_profile", handle=handle, observed="follow_control")
+            if by_button:
+                await self._observe_relationship(identity, handle, follow, following)
+        return self._result("unfollow_profile", handle=handle, observed="follow_control" if by_button else "server_answer")

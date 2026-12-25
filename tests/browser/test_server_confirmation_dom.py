@@ -46,12 +46,14 @@ def send(path, body, content_type="application/json"):
             f"body:{json.dumps(body)}}})")
 
 
-def post_page(method, *, target="123", request=True, flips=True, shape=None):
+def post_page(method, *, target="123", request=True, flips=True, shape=None, redraws=False):
     before, after, operation, field = POSTS[method]
     operation, field = shape or (operation, field)
     path = ("/i/api/graphql/qid/" if shape else GRAPHQL) + operation
     call = send(path, json.dumps({"queryId": "qid", "variables": {field: target}})) if request else ""
     flip = f"document.querySelector('article button').dataset.testid='{after if flips else before}';{call}"
+    if redraws:
+        flip = f"document.querySelector('article').remove();{call}"
     control = f'<button data-testid="{before}" onclick="{html_attribute(flip)}">Control</button>'
     menu = ""
     if method in ("retweet", "undo_retweet"):
@@ -132,6 +134,23 @@ async def test_a_successful_answer_confirms(app, method):
     seen = await serve(app, success(method))
     result = await prepare(app, method)()
     assert result["status"] == "confirmed" and len(seen) == 1
+
+
+@pytest.mark.parametrize("method", POSTS)
+async def test_a_card_which_x_redraws_does_not_undo_the_answer(app, method):
+    seen = await serve(app, success(method))
+    action = prepare(app, method, redraws=True)
+    app.adapter.action_confirmation_timeout_ms = 30000
+    result = await asyncio.wait_for(action(), 8)  # No wait for a button.
+    assert result["status"] == "confirmed" and result["evidence"]["observed"] == "server_answer"
+    assert len(seen) == 1
+
+
+async def test_a_redrawn_card_without_an_answer_stays_unknown(app):
+    seen = await serve(app, "abort")
+    with pytest.raises(BrowserActionError, match="outcome_unknown") as failure:
+        await prepare(app, "like", redraws=True)()
+    assert "was sent" in failure.value.detail and len(seen) == 1
 
 
 @pytest.mark.parametrize("method", POSTS)

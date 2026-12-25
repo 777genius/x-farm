@@ -282,14 +282,15 @@ class ControlsMixin:
             button = await self._open_confirm_menu(button, confirm)
             await self._verify_action_target(card, target)
             self._before_write()
-        async with self._server_confirmation(before, tweet_id=target):
+        async with self._server_confirmation(before, tweet_id=target) as by_button:
             await button.click()
 
             async def observed():
                 await self._verify_written_target(card, target)
                 return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
-            await self._control_observe(observed)
-        return self._result(action, tweet_id=target, observed=after)
+            if by_button:
+                await self._control_observe(observed)
+        return self._result(action, tweet_id=target, observed=after if by_button else 'server_answer')
 
     @safe('outcome_unknown')
     async def bookmark_tweet(self, url):
@@ -339,14 +340,15 @@ class ControlsMixin:
         )
         await self._verify_profile_target(header, handle)
         self._before_write()
-        async with self._server_confirmation('unfollow', handle=handle, user_id=user_id):
+        async with self._server_confirmation('unfollow', handle=handle, user_id=user_id) as by_button:
             await confirm.click()
 
             async def observed():
                 await self._verify_profile_target(header, handle)
                 return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
-            await self._control_observe(observed)
-        return self._result('unfollow_profile', handle=handle, observed='follow_control')
+            if by_button:
+                await self._control_observe(observed)
+        return self._result('unfollow_profile', handle=handle, observed='follow_control' if by_button else 'server_answer')
 
     async def _reviewed_post(self, url, expected_text):
         card, data, target = await self._action_target(url, wait_for_target=True)

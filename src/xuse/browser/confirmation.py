@@ -168,24 +168,35 @@ class ServerConfirmationMixin:
 
     @asynccontextmanager
     async def _server_confirmation(self, write, **target):
-        """Wrap one click: it succeeds only when X answered its request with success.
+        """Wrap one click: X's answer to its request decides the outcome.
 
-        The click and the button checks run inside. Nothing is ever clicked again.
+        Yields True when the button has to prove the write instead, which is
+        only so with confirmation by response switched off. X redraws the page
+        after a write, so the answer never depends on finding the target again:
+        it was verified before the click. Nothing is clicked again.
         """
         if not self.confirm_by_response:
-            yield
+            yield True
             return
         with _Watch(self.page, write, **target) as watch:
+            failure = None
             try:
-                yield
+                yield False
             except BrowserBlocked:
                 raise
-            except Exception:
-                await watch.outcome(_REFUSAL_GRACE_SECONDS)  # A refusal explains a button that went back.
-                raise
-            if not await watch.outcome(self.action_confirmation_timeout_ms / 1000):
-                raise BrowserActionError("outcome_unknown", detail=(
+            except Exception as error:
+                failure = error
+            # Without a request after a failed check there is little to wait for.
+            wait = (self.action_confirmation_timeout_ms / 1000
+                    if failure is None or watch.sent else _REFUSAL_GRACE_SECONDS)
+            if not await watch.outcome(wait):
+                detail = (
                     "The request was sent, but X gave no answer which confirms it. Check on X before any retry."
                     if watch.sent else
-                    "No request for this target was seen, so nothing is confirmed. Check on X before any retry."))
+                    "No request for this target was seen, so nothing is confirmed. Check on X before any retry.")
+                if failure is None:
+                    raise BrowserActionError("outcome_unknown", detail=detail)
+                if isinstance(failure, BrowserActionError) and not failure.detail:
+                    failure.detail = detail
+                raise failure
         await self.check_blocked()
