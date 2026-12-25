@@ -125,6 +125,26 @@ def test_review_refuses_an_old_batch(tmp_path, monkeypatch):
     assert CliRunner().invoke(cli.app, ["review", "daily-20300115T120000Z"]).exit_code == 2
 
 
+def test_review_refuses_a_batch_that_expired_while_shown(tmp_path, monkeypatch):
+    make_home(tmp_path, monkeypatch)
+    store = bootstrap.batch_store(bootstrap.load_settings())
+    batch = make_batch()
+    store.create(batch)
+    monkeypatch.setattr(cli, "_is_terminal", lambda: True)
+    moments = iter([batch.created_at, batch.created_at + 25 * HOUR])
+    monkeypatch.setattr(cli, "_now", lambda: next(moments))
+    assert CliRunner().invoke(cli.app, ["review", batch.id], input="\n2\n").exit_code == 2
+    assert store.decision(batch.id) is None
+
+
+@pytest.mark.parametrize("text", ["  \n ", "x" * 281, "hi\x1b[2J"])
+def test_an_unpublishable_ready_post_is_a_config_error(tmp_path, monkeypatch, text):
+    post = {"id": "p1", "account": "main", "at": NOW.isoformat(), "text": text}
+    make_home(tmp_path, monkeypatch, posts=[post])
+    with pytest.raises(ConfigError, match="p1"):
+        bootstrap.load_project(bootstrap.load_settings())
+
+
 def test_slots_follow_the_flow_timezone():
     flow = Flow.model_validate({**FLOW, "run_at": ["00:30"], "timezone": "Europe/Berlin"})
     moment = datetime(2030, 1, 14, 23, 45, tzinfo=timezone.utc)

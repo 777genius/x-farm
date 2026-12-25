@@ -261,3 +261,13 @@ async def test_a_partial_daily_caps_block_keeps_every_limit(new_app):
     await app.service().tick()
     assert statuses(app) == ["done", "pending", "done"]
     assert app.queue._runner_config("main").daily_caps["post"] == 5
+
+
+async def test_a_refusal_by_x_leaves_the_rest_pending(new_app):
+    app = new_app()
+    propose(app, action(1), action(2), action(3))
+    app.pool.browser.fail["like"] = BrowserActionError("rejected_by_x")
+    service = app.service()
+    await service.tick()
+    await service.tick()  # the account rests before the next try
+    assert statuses(app) == ["failed", "pending", "pending"] and len(writes(app)) == 1

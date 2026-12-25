@@ -205,6 +205,11 @@ def _has_link(text: str) -> bool:
         char for char in folded if char != "\u200d" and not unicodedata.category(char).startswith("M"))))
 
 
+def clean(text: str) -> str:
+    """Foreign text must not be able to draw on the terminal or forge log lines."""
+    return "".join(char for char in text.replace("\t", " ") if not unicodedata.category(char).startswith("C"))
+
+
 def check_text(text: str, max_chars: int, allow_links: bool) -> str | None:
     """Why a text cannot be published, or None. Texts are never trimmed."""
     if not text.strip():

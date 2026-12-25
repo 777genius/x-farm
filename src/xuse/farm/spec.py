@@ -134,4 +134,5 @@ class FarmSettings(Strict):
     max_late_hours: float = Field(2, gt=0)
     approval_ttl_hours: float = Field(24, gt=0)
     max_unknown_outcomes: int = Field(3, ge=1)
+    max_post_chars: int = Field(280, ge=1)  # a ready text from posts.json; raise for a longer-post account
     e2e_text: NonEmpty = "Automated check of my own posting tool"

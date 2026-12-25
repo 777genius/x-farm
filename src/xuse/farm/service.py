@@ -5,7 +5,7 @@ from contextlib import suppress
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .domain import SavedText, check_generated_post, is_due, is_expired
+from .domain import SavedText, check_generated_post, clean, is_due, is_expired
 from .flow import batch_id
 from .ports import AccountStopped, BrokenDecision, BrowserStuck, ConfigError, JournalBroken, SkipItem
 
@@ -160,7 +160,8 @@ class Service:
                     continue
                 try:
                     if not self.batches.exists(batch):
-                        await self.run_flow(name, slot, project)
+                        for note in (await self.run_flow(name, slot, project)).notes:
+                            logger.warning("Пачка %s: %s", batch, clean(note))
                         logger.info("Пачка %s ждет подтверждения: x-farm review %s", batch, batch)
                 except _STOP_ALL:
                     raise

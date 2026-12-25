@@ -65,6 +65,14 @@ async def test_three_unreadable_profiles_stop_the_flow_and_close_the_profile(tmp
     assert len(app.pool.browser.calls) == 3 and not app.pool.open and app.batches.list() == []
 
 
+async def test_a_flow_that_read_nothing_makes_no_batch(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)  # two profiles: below the three-in-a-row limit
+    app.pool.browser.fail["get_profile_posts"] = BrowserActionError("unsupported_dom")
+    with pytest.raises(FlowError, match="ни один профиль"):
+        await app.run_flow("daily")
+    assert not app.pool.open and app.batches.list() == []
+
+
 async def test_a_profile_that_stays_open_stops_everything(tmp_path, monkeypatch):
     pool = FakePool()
     pool.stuck = True

@@ -221,7 +221,9 @@ class Queue:
 
             try:
                 return await self.paced(attempt)
-            except BrowserActionError:
+            except BrowserActionError as exc:
+                if exc.reason == "rejected_by_x":  # X is refusing this account: do not try the next one
+                    stopped.append(exc.reason)
                 raise
             except SessionError as exc:  # the session is unusable: keep the rest pending
                 stopped.append(exc.reason)
@@ -244,7 +246,7 @@ class Queue:
         finally:
             await self.profiles.release(account)
         if stopped:
-            raise AccountStopped(f"сессия недоступна: {stopped[0]}")
+            raise AccountStopped(f"очередь прервана: {stopped[0]}")
 
     def _row(self, item) -> QueueRow:
         ledger = self.ctx.safety_store

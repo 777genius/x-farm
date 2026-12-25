@@ -11,7 +11,7 @@ from xuse.mcp.safety import SafetyStore
 from xuse.models import AccountConfig
 from xuse.queue import QueueConfig
 
-from ..domain import ScheduledPost
+from ..domain import ScheduledPost, check_text
 from ..ports import ConfigError
 from ..spec import NAME_PATTERN, FarmSettings, Flow, Schedule, Targets
 
@@ -141,6 +141,9 @@ def load_posts(settings: Settings) -> list[ScheduledPost]:
     schedule = _parse(path, lambda data: Schedule.model_validate({"posts": data}))
     for post in schedule.posts:
         check_account(settings, post.account, path)
+        if post.text is not None and (
+                problem := check_text(post.text, settings.farm.max_post_chars, allow_links=True)):
+            raise ConfigError(f"{path}: {post.id}: text: {problem}")
         if post.generate and post.generate.max_chars > MAX_REPLY_CHARS:
             raise ConfigError(f"{path}: {post.id}: max_chars больше {MAX_REPLY_CHARS}")
     return [post.to_domain() for post in schedule.posts]

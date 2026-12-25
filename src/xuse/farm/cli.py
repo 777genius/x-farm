@@ -3,13 +3,13 @@ import asyncio
 import functools
 import signal
 import sys
-import unicodedata
 from datetime import datetime, timedelta, timezone
 
 import typer
 
 from . import bootstrap
 from .domain import LIKE, Decision, Outcome, batch_digest, is_expired, review_refusal
+from .domain import clean as _clean
 from .ports import BrokenDecision, ConfigError
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -36,11 +36,6 @@ def command(name: str):
 def _fail(message: str, code: int):
     typer.echo(f"Ошибка: {message}", err=True)
     raise typer.Exit(code)
-
-
-def _clean(text: str) -> str:
-    """Foreign text must not be able to draw on the terminal."""
-    return "".join(char for char in text.replace("\t", " ") if not unicodedata.category(char).startswith("C"))
 
 
 def _quote(text: str) -> str:
@@ -76,6 +71,8 @@ def run(flow: str):
             return await app.run_flow(flow)
 
     batch = asyncio.run(main())
+    for note in batch.notes:
+        typer.echo(f"Заметка: {_clean(note)}")
     typer.echo(f"Пачка {batch.id}: действий {len(batch.actions)}. Дальше: x-farm review {batch.id}")
 
 
@@ -135,8 +132,12 @@ def review(batch_id: str):
     settings = bootstrap.load_settings()
     store = bootstrap.batch_store(settings)
     batch = store.get(batch_id)
-    if refusal := review_refusal(batch, store.decision(batch_id) is not None, _now(), _ttl(settings)):
-        _fail(f"Пачку {batch_id} нельзя подтвердить: {refusal}.", 2)
+
+    def refuse_if_closed():
+        if refusal := review_refusal(batch, store.decision(batch_id) is not None, _now(), _ttl(settings)):
+            _fail(f"Пачку {batch_id} нельзя подтвердить: {refusal}.", 2)
+
+    refuse_if_closed()
     _show(batch)
     removed = _ask_removed({action.n for action in batch.actions})
     approved = [action for action in batch.actions if action.n not in removed]
@@ -148,6 +149,7 @@ def review(batch_id: str):
             != str(len(approved)):
         typer.echo("Не подтверждено, ничего не сохранено.")
         raise typer.Exit(1)
+    refuse_if_closed()  # the person may have answered long after the batch expired
     try:
         store.decide(Decision(batch.id, batch_digest(batch), tuple(action.n for action in approved), _now()))
     except FileExistsError:

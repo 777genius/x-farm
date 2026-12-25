@@ -47,18 +47,19 @@ async def _collect(run: Run, step) -> None:
         raise FlowError("Ни один аккаунт флоу сейчас не может работать.")
     seen = {action.tweet_id for batch in run.batches.list() for action in batch.actions}
     oldest = run.now - timedelta(hours=step.max_age_hours)
-    skipped = 0
+    skipped, read, failures = 0, False, []
     try:
         for handle in run.targets.profiles:
             try:
                 posts = await run.reader.recent_posts(account, handle, step.posts_per_profile)
             except SkipItem as exc:
                 run.notes.append(f"Профиль {handle} пропущен: {exc}")
+                failures.append(f"{handle}: {exc}")
                 skipped += 1
                 if skipped == MAX_SKIPPED_PROFILES:
                     raise FlowError("Три профиля подряд не прочитаны, возможно, изменилась верстка X.") from exc
                 continue
-            skipped = 0
+            skipped, read = 0, True
             for post in posts:
                 if (post.created_at < oldest or post.author in run.own_handles or post.tweet_id in seen
                         or any(run.queue.was_used(who, kind, post.tweet_id)
@@ -68,6 +69,8 @@ async def _collect(run: Run, step) -> None:
                 run.posts.append(post)
     finally:
         await run.reader.release(account)
+    if not read:
+        raise FlowError("Не прочитан ни один профиль: " + "; ".join(failures))
 
 
 async def _score(run: Run, step) -> None:
