@@ -9,6 +9,9 @@ from farm_helpers import FLOW, NOW, SETTINGS, make_home, write
 from xuse.farm import bootstrap, cli
 from xuse.farm.domain import Action, Batch, Outcome, is_due, outcome_of
 from xuse.farm.ports import ConfigError
+from xuse.farm.service import due_slots
+from xuse.farm.spec import Flow
+from xuse.mcp.ownership import server_home_lock
 
 HOUR = timedelta(hours=1)
 
@@ -120,3 +123,21 @@ def test_review_refuses_an_old_batch(tmp_path, monkeypatch):
         make_batch(created=datetime.now(timezone.utc) - 25 * HOUR))
     monkeypatch.setattr(cli, "_is_terminal", lambda: True)
     assert CliRunner().invoke(cli.app, ["review", "daily-20300115T120000Z"]).exit_code == 2
+
+
+def test_slots_follow_the_flow_timezone():
+    flow = Flow.model_validate({**FLOW, "run_at": ["00:30"], "timezone": "Europe/Berlin"})
+    moment = datetime(2030, 1, 14, 23, 45, tzinfo=timezone.utc)
+    assert list(due_slots(flow, moment, timedelta(hours=2))) == [datetime(2030, 1, 14, 23, 30, tzinfo=timezone.utc)]
+
+
+def test_status_resolve_and_work_commands(tmp_path, monkeypatch):
+    make_home(tmp_path, monkeypatch, flow={**FLOW, "run_at": []})
+    result = CliRunner().invoke(cli.app, ["status"])
+    assert result.exit_code == 0 and "Очередь пуста" in result.output, result.output
+    assert CliRunner().invoke(cli.app, ["resolve", "main", "nothing", "not-sent"]).exit_code == 1
+    assert CliRunner().invoke(cli.app, ["resolve", "main", "nothing", "maybe"]).exit_code == 2
+    with server_home_lock(bootstrap.home_from_env()):
+        busy = CliRunner().invoke(cli.app, ["status"])
+        assert busy.exit_code == 0 and "другой процесс" in busy.output
+        assert CliRunner().invoke(cli.app, ["resolve", "main", "x", "sent"]).exit_code == 1

@@ -10,6 +10,7 @@ from enum import StrEnum
 LIKE, REPLY, POST = "like", "reply", "post"
 
 _LINK = re.compile(r"(?i)(https?://|www\.|[\w-]\.[a-z]{2,}(?![\w-]))")
+_MENTION = re.compile(r"[@＠]\w")
 
 
 @dataclass(frozen=True)
@@ -165,8 +166,30 @@ def review_refusal(batch: Batch, decided: bool, now: datetime, ttl: timedelta) -
     return None
 
 
+def is_authorized(batch: Batch, decision: Decision | None, n: int, kind: str, account: str,
+                  url: str, text: str, now: datetime, ttl: timedelta) -> bool:
+    """A reaction to a foreign post runs only exactly as a person approved it."""
+    if decision is None or decision.batch_id != batch.id or decision.digest != batch_digest(batch):
+        return False
+    action = batch.action(n)
+    return (action is not None and n in decision.approved
+            and (action.kind, action.account, action.url, action.text) == (kind, account, url, text)
+            and not is_expired(decision.decided_at, now, ttl))
+
+
 def is_due(at: datetime, now: datetime, max_late: timedelta) -> bool:
     return at <= now <= at + max_late
+
+
+def is_post_authorized(schedule: list[ScheduledPost], saved: SavedText | None, post_id: str,
+                       account: str, text: str, now: datetime, max_late: timedelta) -> bool:
+    """An own post runs only while the schedule still asks for exactly this."""
+    post = next((item for item in schedule if item.id == post_id), None)
+    if post is None or post.account != account or not is_due(post.at, now, max_late):
+        return False
+    if post.text is not None:
+        return text == post.text
+    return saved is not None and saved.matches(post) and text == saved.text
 
 
 def _is_hidden(char: str) -> bool:
@@ -184,6 +207,20 @@ def check_text(text: str, max_chars: int, allow_links: bool) -> str | None:
         return "содержит ссылку"
     if any(map(_is_hidden, text)):
         return "содержит невидимые управляющие символы"
+    return None
+
+
+def check_generated_post(text: str, post: ScheduledPost, recent: list[str]) -> str | None:
+    """A generated post is published unread, so it is held to more than a reply."""
+    def plain(value):
+        return " ".join(value.split()).casefold()
+
+    if problem := check_text(text, post.max_chars, post.allow_links):
+        return problem
+    if _MENTION.search(text):
+        return "содержит @упоминание"
+    if plain(text) in {plain(item) for item in recent}:
+        return "дословно повторяет недавний пост"
     return None
 
 

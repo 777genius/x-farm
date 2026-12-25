@@ -82,6 +82,7 @@ class App:
     queue: object
     reader: object
     writer: object
+    post_texts: object
     stop: asyncio.Event
     now: object
 
@@ -100,6 +101,25 @@ class App:
             set().union(*self.settings.handles.values()), self.reader, self.writer, self.queue,
             self.batches, now, slot or now))
 
+    def service(self):
+        from .service import Service
+        return Service(queue=self.queue, batches=self.batches, post_texts=self.post_texts, writer=self.writer,
+                       run_flow=self.run_flow, load_project=lambda: load_project(self.settings),
+                       farm=self.settings.farm, stop=self.stop, now=self.now)
+
+    async def resolve(self, account: str, action_id: str, sent: bool) -> dict:
+        from .adapters.engine import call_tool
+        return await call_tool(self.server, "resolve_action_outcome", {
+            "account": account, "action_id": action_id,
+            "observed_outcome": "succeeded" if sent else "not_sent"})
+
+    async def resume(self, account: str) -> dict:
+        from .adapters.engine import call_tool
+        try:
+            return await call_tool(self.server, "resume_account_actions", {"account": account})
+        finally:
+            await self.reader.release(account)
+
 
 def build_app(settings, pool, open_profiles=lambda: 0, *, now=_utcnow, sleep=None) -> App:
     """Wire the farm around a browser pool. `open_profiles` counts browsers still running."""
@@ -107,8 +127,10 @@ def build_app(settings, pool, open_profiles=lambda: 0, *, now=_utcnow, sleep=Non
     from xuse.mcp.server import create_server
     from xuse.queue import QueueStore
 
+    from .adapters.config_files import load_posts
     from .adapters.engine import Paced, Profiles, Queue, stoppable_sleep
     from .adapters.llm import LlmWriter
+    from .adapters.post_texts import FilePostTexts
 
     mcp = settings.loader.get_setting("mcp") or {}
     server = create_server(
@@ -121,8 +143,11 @@ def build_app(settings, pool, open_profiles=lambda: 0, *, now=_utcnow, sleep=Non
     ctx.queue_runner = None  # the farm builds its own for each pass
     stop = asyncio.Event()
     paced = Paced(sleep or stoppable_sleep(stop))
-    return App(settings, server, batch_store(settings), Queue(settings, ctx),
-               Profiles(ctx, paced, open_profiles), LlmWriter(ctx), stop, now)
+    batches, post_texts = batch_store(settings), FilePostTexts(settings.home / "data" / "post_texts")
+    profiles = Profiles(ctx, paced, open_profiles)
+    queue = Queue(settings, ctx, batches=batches, post_texts=post_texts, load_posts=lambda: load_posts(settings),
+                  paced=paced, profiles=profiles, stop=stop, now=now)
+    return App(settings, server, batches, queue, profiles, LlmWriter(ctx), post_texts, stop, now)
 
 
 @asynccontextmanager
@@ -144,6 +169,10 @@ async def _profile_manager(settings):
         await storage.close()
 
 
+class HomeBusy(RuntimeError):
+    """Another x-farm process or an MCP server works with this X_USE_HOME."""
+
+
 @asynccontextmanager
 async def _home_lock(home):
     from xuse.mcp.ownership import server_home_lock
@@ -151,7 +180,7 @@ async def _home_lock(home):
     try:
         lock.__enter__()
     except RuntimeError:
-        raise RuntimeError("Каталог X_USE_HOME занят: работает x-farm или MCP-сервер.") from None
+        raise HomeBusy("Каталог X_USE_HOME занят: работает x-farm или MCP-сервер.") from None
     try:
         yield
     finally:

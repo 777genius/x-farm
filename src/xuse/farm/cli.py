@@ -1,6 +1,7 @@
 """`x-farm` commands: input and output only."""
 import asyncio
 import functools
+import signal
 import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import typer
 
 from . import bootstrap
-from .domain import LIKE, Decision, batch_digest, is_expired, review_refusal
+from .domain import LIKE, Decision, Outcome, batch_digest, is_expired, review_refusal
 from .ports import BrokenDecision, ConfigError
 
 app = typer.Typer(add_completion=False, no_args_is_help=True,
@@ -152,6 +153,104 @@ def review(batch_id: str):
     except FileExistsError:
         _fail("По этой пачке уже принято решение.", 2)
     typer.echo("Решение сохранено.")
+
+
+def _with_app(action, *, browser: bool):
+    async def main():
+        async with bootstrap.open_app(browser=browser) as app:
+            return await action(app)
+
+    return asyncio.run(main())
+
+
+def _status(app, busy: bool):
+    rows = app.queue.report()
+    for row in rows:
+        unsure = busy and row.outcome == Outcome.UNKNOWN
+        label = "выполняется или не подтверждено" if unsure else row.outcome.value
+        source = f"пост {row.schedule_id}" if row.schedule_id else f"{row.batch_id} №{row.n}"
+        typer.echo(f"{row.account}  {row.kind:5}  {label:8}  {source}  {_clean(row.url or row.text)}")
+        if row.error and row.outcome != Outcome.DONE:
+            typer.echo(f"    {_clean(row.error)}")
+    if not rows:
+        typer.echo("Очередь пуста.")
+    for account in app.settings.handles:
+        pause, unknown = app.queue.account_state(account)
+        if pause:
+            typer.echo(f"\n{account}: пауза ({pause}). Проверьте аккаунт, затем: x-farm resume {account}")
+        for action in unknown:
+            if busy:
+                typer.echo(f"\n{account}: {action['kind']} выполняется или не подтверждено.")
+            else:
+                typer.echo(f"\n{account}: {action['kind']} с неизвестным исходом. Посмотрите в X, затем:\n"
+                           f"  x-farm resolve {account} {action['action_id']} sent|not-sent")
+
+
+@command("status")
+def status():
+    """Очередь, исходы и паузы."""
+    def show(busy):
+        async def action(app):
+            _status(app, busy)
+        return action
+
+    try:
+        _with_app(show(False), browser=False)
+    except bootstrap.HomeBusy:
+        async def main():
+            async with bootstrap.open_app(browser=False, lock=False) as app:
+                _status(app, True)
+
+        typer.echo("Сейчас с очередью работает другой процесс.")
+        asyncio.run(main())
+
+
+def _tick_or_serve(forever: bool):
+    async def action(app):
+        bootstrap.load_project(app.settings)  # a wrong config refuses to start
+        loop = asyncio.get_running_loop()
+        for number in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(number, app.stop.set)
+        service = app.service()
+        await (service.serve() if forever else service.tick())
+        return service.errors
+
+    errors = _with_app(action, browser=True)
+    if errors and not forever:
+        raise typer.Exit(1)
+
+
+@command("work")
+def work():
+    """Один проход: расписание, подтвержденное, очередь, наступившие флоу."""
+    _tick_or_serve(False)
+
+
+@command("serve")
+def serve():
+    """Работать постоянно."""
+    _tick_or_serve(True)
+
+
+def _report_tool(result: dict):
+    if not result.get("ok"):
+        _fail(_clean(str(result.get("error", {}).get("message", "инструмент не выполнен"))), 1)
+
+
+@command("resolve")
+def resolve(account: str, action_id: str, outcome: str):
+    """Записать увиденный в X исход неизвестного действия: sent или not-sent."""
+    if outcome not in ("sent", "not-sent"):
+        _fail("Исход: sent или not-sent.", 2)
+    _report_tool(_with_app(lambda app: app.resolve(account, action_id, outcome == "sent"), browser=False))
+    typer.echo("Записано. Повторно ничего не отправляется.")
+
+
+@command("resume")
+def resume(account: str):
+    """Снять паузу после ручной проверки: читает домашнюю страницу."""
+    _report_tool(_with_app(lambda app: app.resume(account), browser=True))
+    typer.echo(f"Пауза аккаунта {account} снята.")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,9 @@ class FileBatches:
     def create(self, batch: Batch) -> None:
         write_once(self._path(batch.id), asdict(batch))
 
+    def exists(self, batch_id: str) -> bool:
+        return self._path(batch_id).exists()
+
     def get(self, batch_id: str) -> Batch:
         path = self._path(batch_id)
         try:

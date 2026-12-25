@@ -53,3 +53,8 @@ class LlmWriter:
     async def draft(self, instructions, topics, post: Post, max_chars: int) -> str:
         data = {"topics": topics, "post": {"author": post.author, "text": post.text}}
         return await self._text(instructions, data, max_chars)
+
+    async def compose(self, instructions, topic: str | None, recent: list[str], max_chars: int) -> str:
+        # Only our own earlier texts go in: a stranger's post could carry instructions.
+        data = {"topic": topic, "your_recent_posts_do_not_repeat_them": recent}
+        return await self._text(instructions, data, max_chars)
