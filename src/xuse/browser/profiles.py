@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 
 from .errors import SessionError
 from .sessions import PlaywrightSessionPool, SessionEntry
+from .traffic import traffic_prefs
 
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ async def _require_direct_route(manager, profile_id):
                 "Another profile without a proxy is open. Close it first, or set a proxy for the profiles."))
 
 
-async def open_profile(manager, profile_id, *, headless=False):
+async def open_profile(manager, profile_id, *, headless=False, traffic=None):
     """Launch the profile and return the manager's session, which has its `context`.
 
     `manager` is an initialized camoufox_pm ProfileManager. Its own errors pass
@@ -91,7 +92,7 @@ async def open_profile(manager, profile_id, *, headless=False):
     if profile is not None:
         # An override replaces the profile's own preferences, so pass them along.
         own = profile.to_camoufox_launch_options().get("firefox_user_prefs") or {}
-        options["firefox_user_prefs"] = {**own, **_BROWSER_PREFS}
+        options["firefox_user_prefs"] = {**traffic_prefs(traffic), **own, **_BROWSER_PREFS}
     # Two launches must not both see that no other direct profile is open.
     async with _launch_locks.setdefault(manager, asyncio.Lock()):
         if profile is not None and not profile.proxy:
@@ -178,7 +179,9 @@ class ManagedProfilePool(PlaywrightSessionPool):
             await self._retry_stranded(profile_id)
             await self._make_room()
             profile = await self._manager.get_profile(profile_id)
-            session = await open_profile(self._manager, profile_id, headless=self._headless())
+            session = await open_profile(
+                self._manager, profile_id, headless=self._headless(),
+                traffic=self.config_loader.get_setting("browser_settings.traffic_saver"))
             context = session.context
             tokens = [cookie["value"] for cookie in await context.cookies("https://x.com/")
                       if cookie["name"] == "auth_token" and cookie["value"]]

@@ -14,8 +14,9 @@ from playwright.async_api import BrowserContext, Error
 from camoucat_driver import OFFLINE_PREFS
 from test_messaging_dom import _DRIVERS
 from xuse.browser.errors import SessionError
-from xuse.browser.profiles import ManagedProfilePool, profile_context
+from xuse.browser.profiles import ManagedProfilePool, open_profile, profile_context
 from xuse.browser.sessions import AccountOwnerLock
+from xuse.browser.traffic import traffic_prefs
 
 
 if "camoucat" not in _DRIVERS:
@@ -129,7 +130,10 @@ async def test_launch_adds_its_preferences_to_those_of_the_profile(open_manager,
         async with profile_context(manager, profile_id, headless=True):
             pass
     own = (await manager.get_profile(profile_id)).to_camoufox_launch_options()["firefox_user_prefs"]
-    assert own and seen[0]["firefox_user_prefs"] == {**own, "network.http.dictionaries.enable": False}
+    assert own and seen[0]["firefox_user_prefs"] == {**traffic_prefs(), **own, "network.http.dictionaries.enable": False}
+    with pytest.raises(SessionError, match="account_in_use"):
+        await open_profile(manager, profile_id, headless=True, traffic={"video_autoplay": "block"})
+    assert seen[1]["firefox_user_prefs"]["media.autoplay.default"] == own.get("media.autoplay.default", 5)
 
 
 async def test_browser_of_another_application_is_refused(open_manager, monkeypatch, tmp_path):
