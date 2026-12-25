@@ -17,14 +17,16 @@ from .errors import BrowserActionError, BrowserBlocked
 _HOSTS = frozenset({"x.com", "api.x.com"})
 _GRAPHQL = re.compile(r"^(?:/i/api)?/graphql/[^/]+/([A-Za-z0-9_]+)$")
 _FRIENDSHIP = re.compile(r"^(?:/i/api)?/1\.1/friendships/(create|destroy)\.json$")
-# Write name (the data-testid of the clicked control) -> GraphQL operation and its id variable.
+# Write name (the data-testid of the clicked control) -> GraphQL operations and the older id variable.
+# The new web client (scripts read in December 2026) posts to api.x.com/graphql/<id>/<operation>
+# and names the variable "tweetId"; the other names and variables are the older client's.
 _MUTATIONS = {
-    "like": ("FavoriteTweet", "tweet_id"),
-    "unlike": ("UnfavoriteTweet", "tweet_id"),
-    "retweet": ("CreateRetweet", "tweet_id"),
-    "unretweet": ("DeleteRetweet", "source_tweet_id"),
-    "bookmark": ("CreateBookmark", "tweet_id"),
-    "removeBookmark": ("DeleteBookmark", "tweet_id"),
+    "like": (("FavoriteTweet",), "tweet_id"),
+    "unlike": (("likeButtonControlUnfavoriteMutation", "UnfavoriteTweet"), "tweet_id"),
+    "retweet": (("CreateRetweet", "useRetweetMutation"), "tweet_id"),
+    "unretweet": (("retweetButtonUnretweetMutation", "DeleteRetweet"), "source_tweet_id"),
+    "bookmark": (("BookmarkAdd", "CreateBookmark"), "tweet_id"),
+    "removeBookmark": (("BookmarkDelete", "DeleteBookmark"), "tweet_id"),
 }
 _FRIENDSHIPS = {"follow": "create", "unfollow": "destroy"}
 # X error codes which say that the account itself must stop.
@@ -33,8 +35,11 @@ _BLOCKING_CODES = {64: "account_suspended", 88: "rate_limited", 226: "challenge"
 _BLOCKING_STATUSES = {401: "login_required", 429: "rate_limited"}
 # How long a failed button check still waits for a refusal that explains it.
 _REFUSAL_GRACE_SECONDS = 1
+# Answers after which X's client renews a token or a signature and sends the same request again.
+_CSRF_CODE = 353
+_SESSION_BINDING = ("x-tfe-auth-result-code", "3071")
 
-_OK, _UNKNOWN, _FOREIGN = "ok", "unknown", "foreign"
+_OK, _UNKNOWN, _SKIP = "ok", "unknown", "skip"  # "skip": a later answer decides.
 
 
 def follow_user_id(testid):
@@ -72,11 +77,12 @@ class _Watch:
         if request.method != "POST" or url.scheme != "https" or url.hostname not in _HOSTS:
             return False
         if self.write in _MUTATIONS:
-            operation, field = _MUTATIONS[self.write]
+            operations, older_field = _MUTATIONS[self.write]
             found = _GRAPHQL.match(url.path)
-            if not found or found[1] != operation:
+            if not found or found[1] not in operations:
                 return False
-            return str(json.loads(request.post_data)["variables"][field]) == self.tweet_id
+            variables = json.loads(request.post_data)["variables"]
+            return str(variables.get("tweetId", variables.get(older_field))) == self.tweet_id
         found = _FRIENDSHIP.match(url.path)
         if not found or found[1] != _FRIENDSHIPS[self.write]:
             return False
@@ -103,8 +109,9 @@ class _Watch:
 
     async def _judge(self, response):
         status = response.status
-        if status in _BLOCKING_STATUSES:
-            raise BrowserBlocked(_BLOCKING_STATUSES[status])
+        name, value = _SESSION_BINDING
+        if status in (401, 403) and response.headers.get(name) == value:
+            return _SKIP
         try:
             body = json.loads(await response.text())
         except Exception:
@@ -115,6 +122,10 @@ class _Watch:
             code = error.get("code") if isinstance(error, dict) else None
             if isinstance(code, int):
                 codes.append(code)
+        if status == 403 and _CSRF_CODE in codes:
+            return _SKIP
+        if status in _BLOCKING_STATUSES:
+            raise BrowserBlocked(_BLOCKING_STATUSES[status])
         for code in codes:
             if code in _BLOCKING_CODES:
                 raise BrowserBlocked(_BLOCKING_CODES[code])
@@ -133,7 +144,7 @@ class _Watch:
         name = body.get("screen_name")
         if not isinstance(name, str):
             return _UNKNOWN
-        return _OK if name.lower() == self.handle.lower() else _FOREIGN
+        return _OK if name.lower() == self.handle.lower() else _SKIP
 
     async def _outcome(self):
         while True:
@@ -141,7 +152,7 @@ class _Watch:
             if response is None:
                 return _UNKNOWN
             outcome = await self._judge(response)
-            if outcome != _FOREIGN:
+            if outcome != _SKIP:
                 return outcome
 
     async def outcome(self, seconds):

@@ -17,16 +17,24 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 # Read at import, before the suite switches it off for the pages without requests.
 PRODUCTION_DEFAULT = ServerConfirmationMixin.confirm_by_response
 URL = "https://x.com/alice/status/123"
-GRAPHQL = "/i/api/graphql/qid/"
-FRIENDSHIPS = "/i/api/1.1/friendships/"
-# method: (control before, control after, operation, id variable)
+# The new client calls the API host; the older one stays on x.com.
+GRAPHQL = "https://api.x.com/graphql/qid/"
+FRIENDSHIPS = "https://api.x.com/1.1/friendships/"
+CORS = {"access-control-allow-origin": "https://x.com", "access-control-allow-credentials": "true",
+        "access-control-allow-headers": "content-type", "access-control-expose-headers": "x-tfe-auth-result-code"}
+# method: (control before, control after, operation, id variable), as the new client names them.
 POSTS = {
-    "like": ("like", "unlike", "FavoriteTweet", "tweet_id"),
-    "unlike_tweet": ("unlike", "like", "UnfavoriteTweet", "tweet_id"),
-    "retweet": ("retweet", "unretweet", "CreateRetweet", "tweet_id"),
-    "undo_retweet": ("unretweet", "retweet", "DeleteRetweet", "source_tweet_id"),
-    "bookmark_tweet": ("bookmark", "removeBookmark", "CreateBookmark", "tweet_id"),
-    "remove_bookmark": ("removeBookmark", "bookmark", "DeleteBookmark", "tweet_id"),
+    "like": ("like", "unlike", "FavoriteTweet", "tweetId"),
+    "unlike_tweet": ("unlike", "like", "likeButtonControlUnfavoriteMutation", "tweetId"),
+    "retweet": ("retweet", "unretweet", "CreateRetweet", "tweetId"),
+    "undo_retweet": ("unretweet", "retweet", "retweetButtonUnretweetMutation", "tweetId"),
+    "bookmark_tweet": ("bookmark", "removeBookmark", "BookmarkAdd", "tweetId"),
+    "remove_bookmark": ("removeBookmark", "bookmark", "BookmarkDelete", "tweetId"),
+}
+OLDER = {
+    "like": ("FavoriteTweet", "tweet_id"), "unlike_tweet": ("UnfavoriteTweet", "tweet_id"),
+    "retweet": ("CreateRetweet", "tweet_id"), "undo_retweet": ("DeleteRetweet", "source_tweet_id"),
+    "bookmark_tweet": ("CreateBookmark", "tweet_id"), "remove_bookmark": ("DeleteBookmark", "tweet_id"),
 }
 PROFILES = {"follow": ("follow", "unfollow", "create"), "unfollow_profile": ("unfollow", "follow", "destroy")}
 WRITES = [*POSTS, *PROFILES]
@@ -34,13 +42,15 @@ WRITES = [*POSTS, *PROFILES]
 
 def send(path, body, content_type="application/json"):
     """The page's own request; a refusal in the answer puts the button back, as on X."""
-    return (f"fetch({json.dumps(path)},{{method:'POST',headers:{{'content-type':{json.dumps(content_type)}}},"
+    return (f"fetch({json.dumps(path)},{{method:'POST',credentials:'include',headers:{{'content-type':{json.dumps(content_type)}}},"
             f"body:{json.dumps(body)}}})")
 
 
-def post_page(method, *, target="123", request=True, flips=True):
+def post_page(method, *, target="123", request=True, flips=True, shape=None):
     before, after, operation, field = POSTS[method]
-    call = send(GRAPHQL + operation, json.dumps({"variables": {field: target}, "queryId": "qid"})) if request else ""
+    operation, field = shape or (operation, field)
+    path = ("/i/api/graphql/qid/" if shape else GRAPHQL) + operation
+    call = send(path, json.dumps({"queryId": "qid", "variables": {field: target}})) if request else ""
     flip = f"document.querySelector('article button').dataset.testid='{after if flips else before}';{call}"
     control = f'<button data-testid="{before}" onclick="{html_attribute(flip)}">Control</button>'
     menu = ""
@@ -73,21 +83,27 @@ def html_attribute(script):
     return script.replace("&", "&amp;").replace('"', "&quot;")
 
 
-async def serve(app, answer):
-    """Answer the page's API requests; returns what arrived."""
+async def serve(app, *answers):
+    """Answer the page's API requests in turn, the last answer repeating; returns what arrived."""
     seen = []
 
     async def respond(route):
+        if route.request.method == "OPTIONS":
+            await route.fulfill(status=204, headers=CORS)
+            return
+        answer = answers[min(len(seen), len(answers) - 1)]
         seen.append(route.request.url)
         if answer is None:
             return  # Never answered.
         if answer == "abort":
             await route.abort()
             return
-        status, body = answer
-        await route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+        status, body, *extra = answer
+        await route.fulfill(status=status, content_type="application/json", body=json.dumps(body),
+                            headers={**CORS, **(extra[0] if extra else {})})
 
     await app.page.route("https://x.com/i/api/**", respond)
+    await app.page.route("https://api.x.com/**", respond)
     return seen
 
 
@@ -116,6 +132,26 @@ async def test_a_successful_answer_confirms(app, method):
     seen = await serve(app, success(method))
     result = await prepare(app, method)()
     assert result["status"] == "confirmed" and len(seen) == 1
+
+
+@pytest.mark.parametrize("method", POSTS)
+async def test_the_older_clients_requests_confirm_too(app, method):
+    seen = await serve(app, success(method))
+    result = await prepare(app, method, shape=OLDER[method])()
+    assert result["status"] == "confirmed" and len(seen) == 1
+
+
+@pytest.mark.parametrize("first", [
+    (403, {"errors": [{"code": 353}]}),
+    (401, {}, {"x-tfe-auth-result-code": "3071"}),
+], ids=["csrf", "session-binding"])
+async def test_the_answer_to_the_clients_resend_decides(app, first):
+    seen = await serve(app, first, success("like"))
+    action = prepare(app, "like")
+    app.documents["/alice/status/123"] += (
+        "<script>const real = fetch; window.fetch = (...a) => real(...a).then(r => r.ok ? r : real(...a))</script>")
+    assert (await action())["status"] == "confirmed"
+    assert len(seen) == 2
 
 
 @pytest.mark.parametrize("method", WRITES)
@@ -191,7 +227,7 @@ async def test_the_new_layout_like_waits_for_the_answer(app):
     app.adapter.confirm_by_response = True
     app.adapter.action_confirmation_timeout_ms = 1500
     seen = await serve(app, "abort")
-    request = send(GRAPHQL + "FavoriteTweet", json.dumps({"variables": {"tweet_id": "123"}}))
+    request = send(GRAPHQL + "FavoriteTweet", json.dumps({"variables": {"tweetId": "123"}}))
     modern(app, "/alice/status/123", focal("123", "alice").replace(
         "this.setAttribute(", html_attribute(request) + ";this.setAttribute("))
     with pytest.raises(BrowserActionError, match="outcome_unknown"):
