@@ -7,7 +7,7 @@ import asyncio
 import logging
 import os
 import sys
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,8 +50,18 @@ def configure_logs() -> None:
     loguru_logger.add(sys.stderr, level="INFO")
 
 
+def _import_quietly() -> None:
+    """The author's modules attach stdout log handlers when imported. Import them while
+    stdout is stderr, so those handlers never write among the command results."""
+    with redirect_stdout(sys.stderr):
+        import xuse.mcp.server  # noqa: F401
+
+        from .adapters import config_files, engine, llm  # noqa: F401
+
+
 def load_settings():
     home = home_from_env()
+    _import_quietly()
     from .adapters.config_files import load_settings as load
     settings = load(home)
     configure_logs()
@@ -106,6 +116,14 @@ class App:
         return Service(queue=self.queue, batches=self.batches, post_texts=self.post_texts, writer=self.writer,
                        run_flow=self.run_flow, load_project=lambda: load_project(self.settings),
                        farm=self.settings.farm, stop=self.stop, now=self.now)
+
+    async def e2e(self, account: str, say) -> bool:
+        from .adapters.config_files import check_account
+        from .adapters.engine import OwnActions
+        from .e2e import run_e2e
+        check_account(self.settings, account, "accounts.json")
+        own = OwnActions(self.ctx, self.queue, self.reader, self.queue.paced, self.settings.handles)
+        return await run_e2e(own, account, self.settings.farm.e2e_text, f"{self.now():%Y%m%d-%H%M%S}", say)
 
     async def resolve(self, account: str, action_id: str, sent: bool) -> dict:
         from .adapters.engine import call_tool
@@ -192,6 +210,7 @@ async def open_app(*, browser: bool, lock: bool = True):
     """Assemble for one command. The order matters: the home, the lock, .env, then the
     profile manager, whose browser paths are computed when it is imported."""
     home = home_from_env()
+    _import_quietly()
     async with _home_lock(home) if lock else nullcontext():
         from xuse.utils.env import load_env
         load_env()
@@ -201,8 +220,9 @@ async def open_app(*, browser: bool, lock: bool = True):
             from xuse.browser.profiles import ManagedProfilePool
             from xuse.mcp.server import shutdown
             pool = ManagedProfilePool(settings.loader, manager, max_sessions=1)
-            app = build_app(settings, pool,
-                            lambda: len(manager.browser_sessions.active_sessions) if manager else 0)
+            with redirect_stdout(sys.stderr):  # registering the tools imports more of them
+                app = build_app(settings, pool,
+                                lambda: len(manager.browser_sessions.active_sessions) if manager else 0)
             configure_logs()
             try:
                 yield app

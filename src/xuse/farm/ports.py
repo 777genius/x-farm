@@ -20,6 +20,14 @@ class JournalBroken(Exception):
     """An outcome could not be saved: the whole service stops."""
 
 
+class UnknownOutcome(Exception):
+    """The action may have happened."""
+
+    def __init__(self, action_id: str):
+        super().__init__(f"Исход действия {action_id} неизвестен.")
+        self.action_id = action_id
+
+
 class BrowserStuck(Exception):
     """A profile did not confirm its exit: the whole service stops."""
 
@@ -64,3 +72,14 @@ class ActionQueue(Protocol):
     def ready_accounts(self) -> list[str]: ...
     async def drain(self, account: str) -> None: ...
     def report(self) -> list[QueueRow]: ...
+
+
+class OwnContent(Protocol):
+    """Actions on the account's own content, used only by E2E."""
+
+    def check_ready(self, account: str) -> None: ...
+    async def post(self, account: str, text: str) -> str: ...  # returns the url
+    async def like(self, account: str, url: str) -> None: ...
+    async def reply(self, account: str, url: str, text: str) -> str: ...
+    async def delete(self, account: str, url: str, text: str) -> None: ...
+    async def release(self, account: str) -> None: ...

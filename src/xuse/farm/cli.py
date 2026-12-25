@@ -253,5 +253,20 @@ def resume(account: str):
     typer.echo(f"Пауза аккаунта {account} снята.")
 
 
+@command("e2e")
+def e2e(account: str = typer.Option(..., "--account"), live: bool = typer.Option(False, "--live")):
+    """Пост, лайк, ответ себе и удаление на своем контенте. Только с --live."""
+    if not live:
+        typer.echo(f"План для {account}: опубликовать свой пост, лайкнуть его, ответить на него себе, "
+                   "удалить ответ и пост. Ничего не открыто; для запуска добавьте --live.")
+        return
+
+    async def action(app):
+        return await app.e2e(account, lambda line: typer.echo(_clean(line)))
+
+    if not _with_app(action, browser=True):
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

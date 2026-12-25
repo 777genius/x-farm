@@ -169,7 +169,9 @@ class Service:
                     self._problem("Флоу %s не выполнен: %s", name, exc)
 
     async def serve(self) -> None:
+        logger.info("Сервис запущен.")
         while not self.stop.is_set():
             await self.tick()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.stop.wait(), self.farm.poll_seconds)
+        logger.info("Сервис остановлен.")

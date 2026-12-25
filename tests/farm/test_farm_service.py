@@ -252,3 +252,12 @@ async def test_resume_probes_the_account_and_closes_its_profile(new_app):
     assert not app.queue.can_work("main")
     assert (await app.resume("main"))["ok"]
     assert app.queue.can_work("main") and not app.pool.open
+
+
+async def test_a_partial_daily_caps_block_keeps_every_limit(new_app):
+    """The engine must use the completed limits, not the author's tolerant reading of the block."""
+    app = new_app(settings={**SETTINGS, "queue": {**SETTINGS["queue"], "daily_caps": {"like": 1}}})
+    propose(app, action(1), action(2), action(3, "reply"))
+    await app.service().tick()
+    assert statuses(app) == ["done", "pending", "done"]
+    assert app.queue._runner_config("main").daily_caps["post"] == 5

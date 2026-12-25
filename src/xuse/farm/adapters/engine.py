@@ -5,9 +5,11 @@ import logging
 import math
 from contextlib import contextmanager
 from datetime import timedelta, timezone
+from urllib.parse import urlsplit
 
 from xuse.browser.errors import BrowserActionError, SessionError
 from xuse.mcp import executor as ex
+from xuse.mcp.actions import exec_like, exec_post, exec_reply
 from xuse.mcp.browser_bridge import browser_call
 from xuse.mcp.queue_tools import build_executor
 from xuse.mcp.safety import PolicyError
@@ -17,7 +19,7 @@ from xuse.queue.store import QueueJournalError
 
 from ..domain import (LIKE, POST, REPLY, Action, Batch, Post, QueueRow, ScheduledPost, is_authorized,
                       is_post_authorized, outcome_of)
-from ..ports import AccountStopped, BrowserStuck, JournalBroken, SkipItem
+from ..ports import AccountStopped, BrowserStuck, JournalBroken, SkipItem, UnknownOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -193,13 +195,13 @@ class Queue:
             if not self.can_work(account):
                 continue
             remaining = self.ctx.safety_store.status(account)["daily_remaining"]
-            if any(self.store.count_done_today(account, item.action, now) < self.ctx.queue_config.daily_caps[item.action]
+            if any(self.store.count_done_today(account, item.action, now) < self.settings.queue.daily_caps[item.action]
                    and remaining[item.action] > 0 for item in self.store.due_items(account, now)):
                 ready.append(account)
         return ready
 
     def _runner_config(self, account: str):
-        base, now = self.ctx.queue_config, self.now()
+        base, now = self.settings.queue, self.now()
         remaining = self.ctx.safety_store.status(account)["daily_remaining"]
         # The queue counts successes, the ledger counts attempts: take the stricter of both.
         caps = {kind: min(cap, self.store.count_done_today(account, kind, now) + remaining.get(kind, 0))
@@ -263,6 +265,69 @@ class Queue:
         status = self.ctx.safety_store.status(account)
         return ((status["pause"] or {}).get("reason"),
                 [item for item in status["uncertain_actions"] if item["kind"] not in ("read", "unlock")])
+
+
+_E2E_NEEDS = {POST: 3, REPLY: 1, LIKE: 1}  # the post and two deletions count as posts
+
+
+class OwnActions:
+    """OwnContent: immediate writes, and only ever to the account's own posts."""
+
+    def __init__(self, ctx, queue: Queue, profiles: Profiles, paced: Paced, handles):
+        self.ctx, self.queue, self.profiles, self.paced, self.handles = ctx, queue, profiles, paced, handles
+
+    def check_ready(self, account: str) -> None:
+        if not self.queue.can_work(account):
+            raise AccountStopped("аккаунт выключен, на паузе или ждет разбора исходов")
+        if self.queue.account_state(account)[1]:
+            raise AccountStopped("есть действия с неизвестным исходом, сначала разберите их (x-farm status)")
+        remaining = self.ctx.safety_store.status(account)["daily_remaining"]
+        if short := [kind for kind, count in _E2E_NEEDS.items() if remaining[kind] < count]:
+            raise AccountStopped("на сегодня не хватает лимита: " + ", ".join(short))
+
+    async def _write(self, account: str, call):
+        try:
+            return await self.paced(call)
+        except Exception as exc:
+            action_id = getattr(exc, "action_id", None)
+            entry = action_id and self.ctx.safety_store.reference(account, action_id)
+            if entry and entry["status"] in ("started", "uncertain"):
+                raise UnknownOutcome(action_id) from exc
+            with port_errors():
+                raise
+
+    @staticmethod
+    def _url(result: dict) -> str:
+        url = result.get("evidence", {}).get("tweet_url")
+        if not url:  # sent, but there is nothing to check or delete it by
+            raise UnknownOutcome(result.get("action_id"))
+        return url
+
+    def _own(self, account: str, url: str) -> str:
+        parts = urlsplit(url)
+        path = parts.path.split("/")
+        if (parts.hostname not in ("x.com", "twitter.com") or len(path) < 4 or path[2] != "status"
+                or path[1].lower() not in self.handles[account]):
+            raise ValueError(f"Это не свой пост аккаунта {account}: {url}")
+        return url
+
+    async def post(self, account: str, text: str) -> str:
+        return self._url(await self._write(account, lambda: exec_post(self.ctx, account, text)))
+
+    async def like(self, account: str, url: str) -> None:
+        self._own(account, url)
+        await self._write(account, lambda: exec_like(self.ctx, account, ex.tweet_id_from_url(url), url))
+
+    async def reply(self, account: str, url: str, text: str) -> str:
+        self._own(account, url)
+        return self._url(await self._write(account, lambda: exec_reply(self.ctx, account, url, text)))
+
+    async def delete(self, account: str, url: str, text: str) -> None:
+        self._own(account, url)
+        await self._write(account, lambda: browser_call(self.ctx, account, "delete_tweet", url, text, kind=POST))
+
+    async def release(self, account: str) -> None:
+        await self.profiles.release(account)
 
 
 async def call_tool(server, name: str, arguments: dict) -> dict:

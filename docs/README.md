@@ -20,6 +20,7 @@ the documentation at the matching Git tag and consult the [changelog](../CHANGEL
 | Understand the account score and recovery advice | [Account health](ACCOUNT_HEALTH.md) |
 | Start from an existing configuration | [Presets and personas](../presets/README.md) |
 | Understand local files and example data | [Data directory](../data/README.md) |
+| Run the farm service with approved batches (in Russian) | [x-farm](FARM.md) |
 
 Set one stable, private `X_USE_HOME` before account setup and use that same
 directory in your MCP client configuration. Run one MCP server process per
