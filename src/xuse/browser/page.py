@@ -18,6 +18,7 @@ from .analytics import AnalyticsMixin
 from .errors import BrowserActionError, BrowserBlocked, SessionError
 from .messaging import MessagingMixin
 from .composer_text import ensure_empty, type_reviewed
+from .confirmation import ServerConfirmationMixin, follow_user_id
 from .modern_follow import ModernFollowMixin
 from .modern_lists import ModernListsMixin
 from .modern_write import _MODERN_COMPOSER, _SENT_TOAST, ModernWriteMixin, _reply_route
@@ -350,7 +351,7 @@ def _safe(reason="read_failed"):
     return decorate
 
 
-class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollowMixin, ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin):
+class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollowMixin, ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin, ServerConfirmationMixin):
     backend = "playwright"
     action_confirmation_timeout_ms = 15000
     navigation_reuse_seconds = 30
@@ -862,12 +863,13 @@ class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollow
         button = await self._action_button(card, "like")
         await self._verify_action_target(card, target)
         self._before_write()
-        await button.click()
-        try:
-            await inverse.wait_for(state="visible", timeout=10000)
-        except Exception:
-            await self.check_blocked()
-            raise BrowserActionError("outcome_unknown") from None
+        async with self._server_confirmation("like", tweet_id=target):
+            await button.click()
+            try:
+                await inverse.wait_for(state="visible", timeout=10000)
+            except Exception:
+                await self.check_blocked()
+                raise BrowserActionError("outcome_unknown") from None
         await self._verify_written_target(card, target)
         return self._result("like", tweet_id=target, observed="unlike_control")
 
@@ -883,12 +885,13 @@ class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollow
         confirm = await self._open_confirm_menu(button, "retweetConfirm")
         await self._verify_action_target(card, target)
         self._before_write()
-        await confirm.click()
-        try:
-            await inverse.wait_for(state="visible", timeout=10000)
-        except Exception:
-            await self.check_blocked()
-            raise BrowserActionError("outcome_unknown") from None
+        async with self._server_confirmation("retweet", tweet_id=target):
+            await confirm.click()
+            try:
+                await inverse.wait_for(state="visible", timeout=10000)
+            except Exception:
+                await self.check_blocked()
+                raise BrowserActionError("outcome_unknown") from None
         await self._verify_written_target(card, target)
         return self._result("retweet", tweet_id=target, observed="unretweet_control")
 
@@ -910,13 +913,15 @@ class XBrowser(PageHealthMixin, ModernWriteMixin, ModernListsMixin, ModernFollow
         if await button.count() != 1:
             raise BrowserActionError("unsupported_dom")
         await self._verify_profile_target(header, handle)
+        user_id = follow_user_id(await button.get_attribute("data-testid"))
         self._before_write()
-        await button.click()
-        try:
-            await inverse.wait_for(state="visible", timeout=10000)
-        except Exception:
-            await self.check_blocked()
-            raise BrowserActionError("outcome_unknown") from None
+        async with self._server_confirmation("follow", handle=handle, user_id=user_id):
+            await button.click()
+            try:
+                await inverse.wait_for(state="visible", timeout=10000)
+            except Exception:
+                await self.check_blocked()
+                raise BrowserActionError("outcome_unknown") from None
         return self._result("follow", handle=handle, observed="unfollow_control")
 
     @staticmethod

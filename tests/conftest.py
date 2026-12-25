@@ -57,6 +57,17 @@ def isolate_mcp_state(tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def fixtures_confirm_by_button(monkeypatch):
+    """Offline pages whose buttons send no request are judged by the button.
+
+    Production confirms by X's answer; test_server_confirmation_dom.py covers that.
+    """
+    from xuse.browser.confirmation import ServerConfirmationMixin
+
+    monkeypatch.setattr(ServerConfirmationMixin, "confirm_by_response", False)
+
+
 @pytest.fixture
 def make_config_loader(tmp_path) -> Callable[..., ConfigLoader]:
     """Factory building a ConfigLoader backed by tmp JSON files.

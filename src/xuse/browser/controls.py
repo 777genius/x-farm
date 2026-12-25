@@ -8,6 +8,7 @@ import json
 import re
 from contextlib import asynccontextmanager
 
+from .confirmation import follow_user_id
 from .errors import BrowserActionError, BrowserBlocked
 from .messaging import (
     _CONVERSATION,
@@ -281,12 +282,13 @@ class ControlsMixin:
             button = await self._open_confirm_menu(button, confirm)
             await self._verify_action_target(card, target)
             self._before_write()
-        await button.click()
+        async with self._server_confirmation(before, tweet_id=target):
+            await button.click()
 
-        async def observed():
-            await self._verify_written_target(card, target)
-            return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
-        await self._control_observe(observed)
+            async def observed():
+                await self._verify_written_target(card, target)
+                return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
+            await self._control_observe(observed)
         return self._result(action, tweet_id=target, observed=after)
 
     @safe('outcome_unknown')
@@ -323,6 +325,7 @@ class ControlsMixin:
             return self._result('unfollow_profile', 'already_done', handle=handle)
         await self._control_one(source, check='unfollow_button', root=region, expected_handle=handle, include_folder=False)
         await self._verify_profile_target(header, handle)
+        user_id = follow_user_id(await source.get_attribute('data-testid'))
         self._before_write()
         await source.click()
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
@@ -336,12 +339,13 @@ class ControlsMixin:
         )
         await self._verify_profile_target(header, handle)
         self._before_write()
-        await confirm.click()
+        async with self._server_confirmation('unfollow', handle=handle, user_id=user_id):
+            await confirm.click()
 
-        async def observed():
-            await self._verify_profile_target(header, handle)
-            return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
-        await self._control_observe(observed)
+            async def observed():
+                await self._verify_profile_target(header, handle)
+                return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
+            await self._control_observe(observed)
         return self._result('unfollow_profile', handle=handle, observed='follow_control')
 
     async def _reviewed_post(self, url, expected_text):

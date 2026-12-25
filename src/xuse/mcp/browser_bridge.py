@@ -13,7 +13,8 @@ from .executor import ToolError, resolve_account, require_active
 from .read_cache import MISS
 
 logger = logging.getLogger(__name__)
-_KNOWN_UNSENT_REASONS = frozenset({"acceptance_required", "ownership_unverified"})
+# X refusing a request also leaves nothing to reconcile.
+_KNOWN_UNSENT_REASONS = frozenset({"acceptance_required", "ownership_unverified", "rejected_by_x"})
 
 
 async def ordinary_read(ctx, account, operation, *args, deadline=None):
