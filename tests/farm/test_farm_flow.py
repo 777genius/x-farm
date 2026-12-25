@@ -45,7 +45,8 @@ async def test_bad_llm_answers_do_not_reach_the_batch(tmp_path, monkeypatch):
     assert any("выброшен" in note for note in batch.notes)
 
 
-@pytest.mark.parametrize("text", ["see https://example.com", "go to example.dev now", "hi\x1b[2J", "  "])
+@pytest.mark.parametrize("text", ["see https://example.com", "go to example.dev now", "hi\x1b[2J", "  ",
+                                  "пример.рф", "evil.comпривет", "site.xn--p1ai", "evil\u3002com", "evil\uff61com"])
 async def test_unpublishable_drafts_are_dropped(tmp_path, monkeypatch, text):
     app = make_app(tmp_path, monkeypatch)
     feeds(app.pool)

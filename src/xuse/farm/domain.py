@@ -9,7 +9,8 @@ from enum import StrEnum
 
 LIKE, REPLY, POST = "like", "reply", "post"
 
-_LINK = re.compile(r"(?i)(https?://|www\.|[\w-]\.[a-z]{2,}(?![\w-]))")
+# A dot between a letter, digit or hyphen and two letters of any script: X may make it a link.
+_LINK = re.compile(r"(?i)(https?://|www\.|(?:[^\W_]|-)[.\u3002\uff0e\uff61][^\W\d_]{2,})")
 _MENTION = re.compile(r"[@＠]\w")
 
 
@@ -197,13 +198,20 @@ def _is_hidden(char: str) -> bool:
     return unicodedata.category(char) in ("Cc", "Cf") and char not in "\n\u200d"
 
 
+def _has_link(text: str) -> bool:
+    # Fold compatibility forms; marks and the joiner must not split a domain apart.
+    folded = unicodedata.normalize("NFKC", text)
+    return bool(_LINK.search("".join(
+        char for char in folded if char != "\u200d" and not unicodedata.category(char).startswith("M"))))
+
+
 def check_text(text: str, max_chars: int, allow_links: bool) -> str | None:
     """Why a text cannot be published, or None. Texts are never trimmed."""
     if not text.strip():
         return "пустой текст"
     if len(text) > max_chars:
         return f"длиннее {max_chars} символов"
-    if not allow_links and _LINK.search(text):
+    if not allow_links and _has_link(text):
         return "содержит ссылку"
     if any(map(_is_hidden, text)):
         return "содержит невидимые управляющие символы"
