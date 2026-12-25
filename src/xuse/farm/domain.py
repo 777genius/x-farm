@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 LIKE, REPLY, POST = "like", "reply", "post"
+# Starts every text of the local LLM stub. A text carrying it never goes to X.
+STUB_MARK = "[STUB]"
 
 # A dot between a letter, digit or hyphen and two letters of any script: X may make it a link.
 _LINK = re.compile(r"(?i)(https?://|www\.|(?:[^\W_]|-)[.\u3002\uff0e\uff61][^\W\d_]{2,})")
@@ -208,6 +210,10 @@ def _has_link(text: str) -> bool:
 def clean(text: str) -> str:
     """Foreign text must not be able to draw on the terminal or forge log lines."""
     return "".join(char for char in text.replace("\t", " ") if not unicodedata.category(char).startswith("C"))
+
+
+def is_stub(text: str) -> bool:
+    return STUB_MARK.casefold() in text.casefold()
 
 
 def check_text(text: str, max_chars: int, allow_links: bool) -> str | None:

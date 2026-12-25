@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import typer
 
 from . import bootstrap
-from .domain import LIKE, Decision, Outcome, batch_digest, is_expired, review_refusal
+from .domain import LIKE, STUB_MARK, Decision, Outcome, batch_digest, is_expired, is_stub, review_refusal
 from .domain import clean as _clean
 from .ports import BrokenDecision, ConfigError
 
@@ -145,6 +145,8 @@ def review(batch_id: str):
     for account in dict.fromkeys(action.account for action in batch.actions):
         kinds = [action.kind for action in approved if action.account == account]
         typer.echo(f"{account}: лайков {kinds.count(LIKE)}, ответов {len(kinds) - kinds.count(LIKE)}")
+    if any(is_stub(action.text) for action in approved):
+        typer.echo(f"Внимание: ответы {STUB_MARK} в X не отправятся, а подтвержденные лайки настоящие.")
     if input(f"Для подтверждения введите количество оставшихся действий ({len(approved)}): ").strip() \
             != str(len(approved)):
         typer.echo("Не подтверждено, ничего не сохранено.")

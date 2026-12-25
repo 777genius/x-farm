@@ -17,13 +17,14 @@ from xuse.models import ScrapedTweet
 from xuse.queue import QueueRunner
 from xuse.queue.store import QueueJournalError
 
-from ..domain import (LIKE, POST, REPLY, Action, Batch, Post, QueueRow, ScheduledPost, is_authorized,
-                      is_post_authorized, outcome_of)
+from ..domain import (LIKE, POST, REPLY, STUB_MARK, Action, Batch, Post, QueueRow, ScheduledPost,
+                      is_authorized, is_post_authorized, is_stub, outcome_of)
 from ..ports import AccountStopped, BrowserStuck, JournalBroken, SkipItem, UnknownOutcome
 
 logger = logging.getLogger(__name__)
 
 _MAX_PACED_WAIT = 600
+_STUB_REFUSAL = f"Текст-заглушка {STUB_MARK} в X не отправляется."
 
 
 def stoppable_sleep(stop: asyncio.Event):
@@ -143,15 +144,20 @@ class Queue:
         key = _action_key(action.account, action.kind, action.tweet_id)
         if self._queued(key):
             return False
-        self.store.add(account=action.account, action=action.kind, payload=_payload(batch, action), dedup_key=key)
+        self._add(action.account, action.kind, _payload(batch, action), key)
         return True
 
     def add_post(self, post: ScheduledPost, text: str) -> bool:
         if self.queued_post(post.id):
             return False
-        self.store.add(account=post.account, action=POST, payload={"schedule_id": post.id, "text": text},
-                       dedup_key=_post_key(post.account, post.id))
+        self._add(post.account, POST, {"schedule_id": post.id, "text": text}, _post_key(post.account, post.id))
         return True
+
+    def _add(self, account: str, kind: str, payload: dict, key: str) -> None:
+        item = self.store.add(account=account, action=kind, payload=payload, dedup_key=key)
+        if is_stub(payload.get("text", "")):  # recorded for `status`, never pending, opens no browser
+            self.store.set_status(item.queue_id, "cancelled", last_error=_STUB_REFUSAL)
+            logger.warning("Запись %s (%s, %s) отменена: %s", item.queue_id, account, kind, _STUB_REFUSAL)
 
     def queued_post(self, post_id: str) -> QueueRow | None:
         return next((self._row(item) for item in self.store.list()
@@ -161,6 +167,8 @@ class Queue:
         """The only check of an item's right to run. Anything unreadable is a refusal."""
         try:
             payload, now = item.payload, self.now()
+            if is_stub(payload.get("text", "")):
+                return False
             if item.action == POST:
                 post_id, text = payload["schedule_id"], payload["text"]
                 return (payload == {"schedule_id": post_id, "text": text}
@@ -313,7 +321,13 @@ class OwnActions:
             raise ValueError(f"Это не свой пост аккаунта {account}: {url}")
         return url
 
+    @staticmethod
+    def _refuse_stub(text: str) -> None:
+        if is_stub(text):
+            raise AccountStopped(_STUB_REFUSAL)
+
     async def post(self, account: str, text: str) -> str:
+        self._refuse_stub(text)
         return self._url(await self._write(account, lambda: exec_post(self.ctx, account, text)))
 
     async def like(self, account: str, url: str) -> None:
@@ -322,6 +336,7 @@ class OwnActions:
 
     async def reply(self, account: str, url: str, text: str) -> str:
         self._own(account, url)
+        self._refuse_stub(text)
         return self._url(await self._write(account, lambda: exec_reply(self.ctx, account, url, text)))
 
     async def delete(self, account: str, url: str, text: str) -> None:

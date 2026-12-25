@@ -1,10 +1,13 @@
 """The steps of a flow: collect, score, choose, draft, propose."""
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 from .domain import LIKE, REPLY, Action, Batch, Post, Scored, check_text, choose, number
 from .ports import ActionQueue, Batches, PostReader, SkipItem, Writer
 from .spec import Flow, Targets
+
+logger = logging.getLogger(__name__)
 
 SCORE_CHUNK = 10
 MAX_SKIPPED_PROFILES = 3
@@ -60,6 +63,7 @@ async def _collect(run: Run, step) -> None:
                     raise FlowError("Три профиля подряд не прочитаны, возможно, изменилась верстка X.") from exc
                 continue
             skipped, read = 0, True
+            found = len(run.posts)
             for post in posts:
                 if (post.created_at < oldest or post.author in run.own_handles or post.tweet_id in seen
                         or any(run.queue.was_used(who, kind, post.tweet_id)
@@ -67,6 +71,8 @@ async def _collect(run: Run, step) -> None:
                     continue
                 seen.add(post.tweet_id)
                 run.posts.append(post)
+            logger.info("Профиль %s: прочитано постов %d, новых и свежих %d.",
+                        handle, len(posts), len(run.posts) - found)
     finally:
         await run.reader.release(account)
     if not read:

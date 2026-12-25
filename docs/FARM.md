@@ -124,6 +124,28 @@ Write one post about the given topic in plain English. Share one practical obser
 Do not invent facts, numbers or events. No hashtags, links or mentions.
 ```
 
+## Проверка без настоящей LLM (заглушка)
+
+Локальная заглушка отвечает в формате OpenAI API, слушает только `127.0.0.1` и на один и тот же запрос дает один и тот же ответ.
+
+```bash
+uv run python -m xuse.farm.stub_llm --port 8765   # в отдельном терминале, Ctrl+C - остановить
+```
+
+`config/settings.json`:
+
+```json
+{"llm": {"base_url": "http://127.0.0.1:8765/v1", "api_key": "stub", "model": "stub"}}
+```
+
+- `OPENAI_API_KEY`, `OPENAI_BASE_URL` и `OPENAI_MODEL` из окружения и `.env` сильнее `settings.json`. Для заглушки `OPENAI_BASE_URL` должен быть не задан.
+- Все тексты начинаются с `[STUB]`. **Farm никогда не отправляет такой текст в X**: запись сразу отменяется, это видно в `x-farm status`.
+- **Лайки из пачки, собранной с заглушкой, настоящие**, а оценки у них выдуманные: перед подтверждением вычеркните лишнее или не подтверждайте пачку совсем.
+- Пост с `generate`, получивший текст заглушки, уже не опубликуется: после перехода на настоящую LLM дайте ему новый `id`.
+- Пост, попавший в пачку, повторно не предлагается.
+
+Настоящая LLM: в `config/settings.json` укажите в `llm` свои `base_url` (для OpenAI уберите ключ `base_url`) и `model`, уберите `api_key`, а ключ впишите в `$X_USE_HOME/.env` как `OPENAI_API_KEY=...`.
+
 ## Ежедневная работа
 
 ```bash
