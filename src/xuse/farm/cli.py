@@ -1,0 +1,146 @@
+"""`x-farm` commands: input and output only."""
+import functools
+import sys
+import unicodedata
+from datetime import datetime, timedelta, timezone
+
+import typer
+
+from . import bootstrap
+from .domain import LIKE, Decision, batch_digest, is_expired, review_refusal
+from .ports import BrokenDecision, ConfigError
+
+app = typer.Typer(add_completion=False, no_args_is_help=True,
+                  help="Пачки реакций с подтверждением и свои посты по расписанию.")
+
+
+def command(name: str):
+    """Register a command with the shared exit codes: 1 failure, 2 wrong input or config."""
+    def register(function):
+        @functools.wraps(function)
+        def wrapper(*args, **kwargs):
+            try:
+                function(*args, **kwargs)
+            except typer.Exit:  # a RuntimeError subclass, keeps its own code
+                raise
+            except (ConfigError, ValueError) as exc:
+                _fail(str(exc), 2)
+            except (RuntimeError, OSError) as exc:
+                _fail(str(exc), 1)
+        return app.command(name)(wrapper)
+    return register
+
+
+def _fail(message: str, code: int):
+    typer.echo(f"Ошибка: {message}", err=True)
+    raise typer.Exit(code)
+
+
+def _clean(text: str) -> str:
+    """Foreign text must not be able to draw on the terminal."""
+    return "".join(char for char in text.replace("\t", " ") if not unicodedata.category(char).startswith("C"))
+
+
+def _quote(text: str) -> str:
+    return "\n".join("     | " + _clean(line) for line in text.splitlines())
+
+
+def _is_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ttl(settings) -> timedelta:
+    return timedelta(hours=settings.farm.approval_ttl_hours)
+
+
+@command("check")
+def check():
+    """Проверить конфиги."""
+    settings = bootstrap.load_settings()
+    project = bootstrap.load_project(settings)
+    typer.echo(f"Конфиги в порядке. Флоу: {', '.join(project.flows) or 'нет'}. "
+               f"Постов в расписании: {len(project.posts)}.")
+
+
+@command("batches")
+def batches():
+    """Список пачек."""
+    settings = bootstrap.load_settings()
+    store = bootstrap.batch_store(settings)
+    for batch in store.list():
+        try:
+            decision = store.decision(batch.id)
+        except BrokenDecision as exc:
+            state = str(exc)
+        else:
+            if decision:
+                state = f"решено, подтверждено {len(decision.approved)}"
+            elif not batch.actions:
+                state = "пустая"
+            elif is_expired(batch.created_at, _now(), _ttl(settings)):
+                state = "устарела"
+            else:
+                state = "ждет подтверждения"
+        typer.echo(f"{batch.id}  действий: {len(batch.actions)}  {state}")
+
+
+def _show(batch):
+    account = None
+    for action in batch.actions:
+        if action.account != account:
+            account = action.account
+            typer.echo(f"\n== Аккаунт {account} ==")
+        typer.echo(f"\n{action.n}. {'лайк' if action.kind == LIKE else 'ответ'}  "
+                   f"@{_clean(action.author)}  {_clean(action.url)}")
+        typer.echo(_quote(action.post_text))
+        typer.echo(f"   оценка {action.score:.2f}: {_clean(action.reason)}")
+        if action.text:
+            typer.echo("   текст ответа:")
+            typer.echo(_quote(action.text))
+    for note in batch.notes:
+        typer.echo(f"\nЗаметка: {_clean(note)}")
+
+
+def _ask_removed(numbers: set[int]) -> set[int]:
+    while True:
+        answer = input("\nНомера для вычеркивания через пробел (Enter - ничего): ")
+        parts = answer.replace(",", " ").split()
+        if all(part.isdecimal() and int(part) in numbers for part in parts):
+            return {int(part) for part in parts}
+        typer.echo("Есть неверный номер.")
+
+
+@command("review")
+def review(batch_id: str):
+    """Посмотреть пачку, вычеркнуть лишнее и подтвердить ее один раз."""
+    if not _is_terminal():
+        _fail("review работает только из терминала.", 2)
+    settings = bootstrap.load_settings()
+    store = bootstrap.batch_store(settings)
+    batch = store.get(batch_id)
+    if refusal := review_refusal(batch, store.decision(batch_id) is not None, _now(), _ttl(settings)):
+        _fail(f"Пачку {batch_id} нельзя подтвердить: {refusal}.", 2)
+    _show(batch)
+    removed = _ask_removed({action.n for action in batch.actions})
+    approved = [action for action in batch.actions if action.n not in removed]
+    typer.echo("")
+    for account in dict.fromkeys(action.account for action in batch.actions):
+        kinds = [action.kind for action in approved if action.account == account]
+        typer.echo(f"{account}: лайков {kinds.count(LIKE)}, ответов {len(kinds) - kinds.count(LIKE)}")
+    if input(f"Для подтверждения введите количество оставшихся действий ({len(approved)}): ").strip() \
+            != str(len(approved)):
+        typer.echo("Не подтверждено, ничего не сохранено.")
+        raise typer.Exit(1)
+    try:
+        store.decide(Decision(batch.id, batch_digest(batch), tuple(action.n for action in approved), _now()))
+    except FileExistsError:
+        _fail("По этой пачке уже принято решение.", 2)
+    typer.echo("Решение сохранено.")
+
+
+if __name__ == "__main__":
+    app()

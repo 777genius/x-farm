@@ -66,6 +66,7 @@ profiles = ["camoufox-profile-manager==0.7.2"]
 x-use = "xuse.cli:app"
 # Registry runners invoke the package name without the interactive CLI subcommand.
 x-use-mcp = "xuse.cli:mcp"
+x-farm = "xuse.farm.cli:app"
 
 [tool.setuptools.dynamic]
 version = {attr = "xuse.__version__"}
